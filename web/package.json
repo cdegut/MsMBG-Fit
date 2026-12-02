@@ -1,0 +1,24 @@
+{
+  "name": "msmbg-fit-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:engine": "cd .. && uv run python web/scripts/build_engine.py",
+    "dev": "vite",
+    "typecheck": "tsc --noEmit -p .",
+    "build": "tsc --noEmit -p . && vite build",
+    "test:engine": "node --test --test-timeout=1200000 tests/golden.test.mjs",
+    "test:browser": "node --test --test-timeout=1200000 tests/browser.test.mjs",
+    "test": "npm run test:engine && npm run test:browser"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.2",
+    "pyodide": "314.0.8",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}

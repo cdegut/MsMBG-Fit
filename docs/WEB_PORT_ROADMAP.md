@@ -510,7 +510,7 @@ it as the checklist for 1a to 1e.
 - [x] Phase 1d: error analysis as tasks
 - [x] Phase 1e: matching
 - [x] Phase 1f: session files
-- [ ] Phase 2: browser engine
+- [x] Phase 2: browser engine
 - [ ] Phase 3: frontend foundation
 - [ ] Phase 4a: Peak Finding tab
 - [ ] Phase 4b: Fitting tab
@@ -858,4 +858,81 @@ Issues found, not fixed:
   slightly (0.1 % on that file).
 - `Sharp.pkl` holds plain numbers in `matched_with` (an early format). They are
   kept as they are and ignored by the matching, as before.
+
+#### 2026-12-02, Phase 2: browser engine
+
+Done:
+
+- `web/scripts/build_engine.py` (`npm run build:engine`) puts the pinned Pyodide
+  314.0.8 runtime, the wheels and `engine.zip` (`msmbg_core` and `msmbg_web`) in
+  `web/public/`. Every download is checked against a pinned SHA-256. The result is
+  38 MB on disk.
+- `msmbg_web` (Python, no browser import except in `bridge.py`):
+  - `Engine`: one session and the whole workflow as plain calls. Every call that
+    changes the session returns `{revision, changed}`, where `changed` lists the
+    resources to fetch again: `data`, `peaks`, `fit`, `matching`, `settings`.
+  - `pool`: what a pool worker runs. It does not load pandas.
+  - `bridge`: converts JavaScript arguments, returns JSON text or binary objects.
+- `web/src/engine` (TypeScript): `EngineClient` (typed, one method per engine
+  call), the session worker, the pool worker and `WorkerPool`.
+  - Curves, files and tasks cross as typed arrays, transferred and not copied.
+  - The fit runs in slices of about 100 ms and posts progress and the live model
+    after each one; Stop is received between slices.
+  - The error analysis runs on the pool: started on first use, context sent once
+    to each worker, results recorded in task order, progress with a time estimate,
+    Stop by terminating the workers.
+- File import: CSV, `.xlsx` (openpyxl), `.xls` (xlrd), `.msmbg`, `.pkl`, with
+  messages for the user when a file is not two numeric columns.
+- Tests:
+  - `tests/test_web_engine.py`: the facade replays the golden scenarios in
+    ordinary Python, error analysis included, with tasks passed as bytes.
+  - `web/tests/golden.test.mjs` (`npm run test:engine`): the core and the facade
+    replay the four golden scenarios inside Pyodide under Node.
+  - `web/tests/browser.test.mjs` (`npm run test:browser`): the Phase 2 exit test,
+    in Chromium and in Firefox. It loads a CSV, finds peaks, fits, runs a reduced
+    error analysis on a pool of 3 workers, matches two series, exports and reopens
+    the session, and stops a fit and an analysis.
+- `.github/workflows/ci.yml` runs all of the above; `deploy.yml` publishes
+  `web/dist` to GitHub Pages. Neither has run yet when this note was written.
+
+Measured on the development machine:
+
+| | Chromium | Firefox |
+| --- | --- | --- |
+| Engine start (local server) | 5.8 to 6.3 s | 6.9 s |
+| Error analysis of `synthetic_multi`, 24 + 4 refits, 3 workers, workers started | 10 to 15 s | 12 s |
+| Stop of a running analysis | under 0.1 s | under 0.1 s |
+
+Inside Pyodide, three golden scenarios agree with the native results to 1e-12
+relative. `exemple1_region`, the one with baseline correction, differs by about
+1e-7 relative in the baseline (same library versions: a floating-point difference
+of the WebAssembly build), inside the 1e-6 tolerance.
+
+For the next agent:
+
+- The page `web/index.html` and `web/src/main.ts` are placeholders. They expose the
+  client as `window.msmbg`; the browser test relies on it. Keep that handle (or
+  change the test) when the user interface replaces them.
+- Error analysis results are identical between runs only when refits run on one
+  random stream (the Python and Node tests). On a real pool each worker has its
+  own stream, so the browser test checks the size of the errors, not their value.
+- Chromium can fail to download a wheel when several workers start together
+  (`ERR_CACHE_WRITE_FAILURE`), and Pyodide then goes on without the package.
+  `boot.ts` collects these failures and asks again, up to 4 times.
+- Playwright cannot drive a stock Firefox: it needs its own build.
+- `tests/compare.py`: `MSMBG_GOLDEN_STRICT=0` compares the core with the
+  cross-platform tolerance (1e-6) instead of 1e-9. Continuous integration sets it.
+- Not done from the Phase 2 list: decimation of the live curve beyond what the
+  core already does (the model on half the points), and a setting for the pool
+  size in a user interface (the client takes `workers`).
+- Not measured: memory of a pool of 8 in a browser, and load time over a real
+  network.
+
+Changes outside the web folder:
+
+- `msmbg_core.data_structures` no longer imports pandas (pool workers start
+  without it). `initialise_dataframe` accepts the same tables as before.
+- `openpyxl` is now a dependency of the desktop application. It was missing:
+  opening an `.xlsx` file could not work without it.
+- The WebAssembly wheel of `whittaker-eilers` moved to `web/vendor/`.
 

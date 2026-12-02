@@ -1,0 +1,54 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, "web-port/**"]
+  pull_request:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Core and desktop (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Libraries DearPyGUI needs to be imported
+        run: sudo apt-get update && sudo apt-get install -y libgl1 libglu1-mesa xvfb
+      - name: Tests
+        # The golden files were recorded on another machine: MSMBG_GOLDEN_STRICT=0
+        # compares the core with the cross-platform tolerance
+        run: MSMBG_GOLDEN_STRICT=0 xvfb-run -a uv run pytest -q
+
+  web:
+    name: Browser engine (Pyodide)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: web/.cache
+          key: engine-${{ hashFiles('web/scripts/build_engine.py') }}
+      - run: npm ci
+      - name: Build the engine (Pyodide, wheels, core)
+        run: npm run build:engine
+      - name: Type-check and build the site
+        run: npm run build
+      - name: Golden scenarios inside Pyodide
+        run: npm run test:engine
+      - name: Workflow in a browser
+        run: |
+          npx playwright-core install --with-deps chromium
+          npm run test:browser

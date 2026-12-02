@@ -301,3 +301,23 @@ Built with:
 ## Contact
 
 For questions or support, please open an issue on the GitHub repository.
+
+## Web version (in progress)
+
+The `web/` folder holds a version that runs entirely in the browser: the Python
+core (`msmbg_core`) runs in WebAssembly with [Pyodide](https://pyodide.org), in Web
+Workers, and nothing is sent to a server. The plan and its progress are in
+`docs/WEB_PORT_ROADMAP.md`.
+
+```shell
+cd web
+npm install
+npm run build:engine   # Pyodide, the numerical wheels and the core, into web/public/
+npm run dev            # development server
+npm run build          # static site in web/dist/
+npm test               # golden scenarios inside Pyodide, then the workflow in a browser
+```
+
+`npm run test:browser` uses the system Chromium; `BROWSER=firefox` uses the Firefox
+build of Playwright (`npx playwright-core install firefox`).
+

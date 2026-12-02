@@ -1,0 +1,56 @@
+name: Deploy the web application
+
+# Publishes web/dist to GitHub Pages. In the repository settings, Pages must have
+# "GitHub Actions" as its source.
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "msmbg_core/**", "msmbg_web/**", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: web/.cache
+          key: engine-${{ hashFiles('web/scripts/build_engine.py') }}
+      - run: npm ci
+      - run: npm run build:engine
+      - run: npm run build
+      - name: The engine must work before it is published
+        run: npm run test:engine
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

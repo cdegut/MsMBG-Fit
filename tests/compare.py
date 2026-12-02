@@ -9,6 +9,11 @@ import os
 # another NumPy / BLAS build (another platform, later WebAssembly).
 RTOL = float(os.environ.get("MSMBG_GOLDEN_RTOL", "1e-6"))
 ATOL = float(os.environ.get("MSMBG_GOLDEN_ATOL", "1e-9"))
+# The core and the facade replay the golden scenarios without the desktop widgets.
+# On the machine that recorded the golden files they reproduce them almost exactly,
+# and a loose tolerance would hide a driver that feeds the core other inputs than
+# the widgets do. Elsewhere (continuous integration) set MSMBG_GOLDEN_STRICT=0.
+CORE_RTOL = RTOL * (1e-3 if os.environ.get("MSMBG_GOLDEN_STRICT", "1") != "0" else 1.0)
 
 
 def differences(actual, expected, path: str = "", rtol: float = RTOL, atol: float = ATOL):
@@ -26,6 +31,11 @@ def differences(actual, expected, path: str = "", rtol: float = RTOL, atol: floa
         return [f"{path}: {actual!r} != {expected!r}"]
     if isinstance(expected, dict) and isinstance(actual, dict):
         out = []
+        if {"samples", "min", "max"} <= set(expected) and "samples" in actual:
+            # A curve summary (snapshots.array_summary): a sample near zero, such as
+            # data minus baseline, is compared on the scale of its curve
+            scale = max(abs(expected["min"]), abs(expected["max"]))
+            atol = max(atol, rtol * scale)
         for key in sorted(set(expected) | set(actual)):
             if key not in actual:
                 out.append(f"{path}.{key}: missing")

@@ -8,7 +8,6 @@ from msmbg_core.math import multi_bi_gaussian, multi_bi_Lorentzian
 from typing import Dict, Tuple
 from dataclasses import MISSING, field
 import pickle
-import pandas as pd
 from whittaker_eilers import WhittakerSmoother
 
 
@@ -42,10 +41,11 @@ class MSData:
     def import_csv(self, path: str):
         return True
 
-    def initialise_dataframe(self, data: pd.DataFrame):
+    def initialise_dataframe(self, data: "pd.DataFrame"):  # noqa: F821
+        # pandas is not imported here: only the code that reads files needs it
         data = data.dropna()
         # Ensure original_data is a 2D numpy array as expected
-        if isinstance(data, pd.DataFrame) and data.shape[1] == 2:
+        if hasattr(data, "to_numpy") and data.ndim == 2 and data.shape[1] == 2:
             self.original_data = data.to_numpy()
         else:
             self.original_data = np.empty((0, 2))

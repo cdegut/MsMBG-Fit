@@ -11,7 +11,7 @@ of the algorithm, review the differences, then record new files with
 
 import pytest
 
-from compare import RTOL, differences
+from compare import CORE_RTOL, differences
 from scenarios import SCENARIOS
 
 STAGES = [
@@ -99,5 +99,5 @@ def test_core_reproduces_golden(core_result, scenario_result, name, stage):
     # Tighter than the desktop comparison: on one machine the core must reproduce
     # the golden files almost exactly, and a loose tolerance would hide a driver
     # that does not feed the core the same inputs as the widgets do
-    found = differences(core_result(name)[stage], expected, stage, rtol=RTOL * 1e-3)
+    found = differences(core_result(name)[stage], expected, stage, rtol=CORE_RTOL)
     assert not found, f"{len(found)} differences, first ones:\n" + "\n".join(found[:25])

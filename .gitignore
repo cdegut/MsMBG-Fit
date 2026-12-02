@@ -39,3 +39,7 @@ spikes/pyodide/results/*
 !spikes/pyodide/results/tables.md
 !spikes/pyodide/results/estimates.md
 !spikes/pyodide/wheels/
+
+# Web engine build output and download cache
+web/public/engine/
+web/.cache/

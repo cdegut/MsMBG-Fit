@@ -7,7 +7,8 @@ from scipy.signal import find_peaks
 import numpy as np
 from modules.utils import log
 from modules.rendercallback import RenderCallback, get_global_render_callback_ref
-from modules.finding_callback import get_smoothing_window
+from modules.finding_callback import finding_settings
+from msmbg_core import finding as core_finding
 
 
 peak_width_color = (99, 143, 169, 64)
@@ -15,28 +16,13 @@ peak_width_color = (99, 143, 169, 64)
 
 def add_peak():
     spectrum = get_global_msdata_ref()
-
-    width_l = [spectrum.peaks[peak].width for peak in spectrum.peaks]
-    std_width = np.std(width_l)
-    med_width = np.median(width_l) if len(width_l) > 0 else 0
-
-    width = int(med_width if med_width != 0 else dpg.get_value("peak_detection_width"))
-
-    existing_peak_indexes: list[int] = []
-    for peak in spectrum.peaks:
-        if spectrum.peaks[peak].user_added:
-            existing_peak_indexes.append(peak)
-
-    new_peak_index = 500
-    while new_peak_index in existing_peak_indexes:
-        new_peak_index += 1
-
+    settings = finding_settings()
+    # New peaks appear at the centre of the view
     limits = dpg.get_axis_limits("x_axis_plot1")
     position = (limits[0] + limits[1]) / 2
-    max_y = get_peak_A_init(spectrum, position)
-    new_peak = peak_params(A_init=max_y, x0_init=position, width=width, user_added=True)
-
-    spectrum.peaks[new_peak_index] = new_peak
+    new_peak_index = core_finding.add_user_peak(spectrum, settings, position)
+    max_y = spectrum.peaks[new_peak_index].A_init
+    width = spectrum.peaks[new_peak_index].width
 
     dpg.add_drag_line(
         label=f"{new_peak_index}",
@@ -109,11 +95,8 @@ def drag_peak_callback(sender, app_data, user_data: Tuple[MSData, int]):
     peak = user_data[1]
     x0_init = dpg.get_value(sender)
 
-    max_y = get_peak_A_init(spectrum, x0_init)
-    spectrum.peaks[peak].A_init = max_y
-    spectrum.peaks[peak].x0_init = x0_init
+    line_height = core_finding.move_peak(spectrum, finding_settings(), peak, x0_init)
     width = spectrum.peaks[peak].width
-    line_height = get_peak_A_init(spectrum, x0_init, baseline=False)
 
     dpg.delete_item(f"peak_width_{peak}")
     dpg.draw_line(
@@ -128,17 +111,9 @@ def drag_peak_callback(sender, app_data, user_data: Tuple[MSData, int]):
 
 
 def get_peak_A_init(spectrum: MSData, x0_init, baseline=True):
-
-    window_length = get_smoothing_window()
-    filtered_data = np.array(
-        spectrum.get_filtered_data(window_length=window_length, baseline=baseline)
+    return core_finding.peak_height(
+        spectrum, x0_init, finding_settings().smoothing_window, baseline=baseline
     )
-    x_data = spectrum.working_data[:, 0]
-
-    mask = (x_data > x0_init - 0.5) & (x_data < x0_init + 0.5)
-    center_slice = filtered_data[mask]
-    max_y = max(center_slice) if len(center_slice) > 0 else 0
-    return max_y
 
 
 def update_user_peaks_table():
@@ -174,7 +149,7 @@ def update_user_peaks_table():
 def update_peak_width_callback(sender, app_data, user_data: Tuple[RenderCallback, int]):
     spectrum = get_global_msdata_ref()
     peak = user_data[1]
-    spectrum.peaks[peak].width = app_data
+    core_finding.set_peak_width(spectrum, peak, app_data)
 
     if spectrum.peaks[peak].user_added:
         name = f"peak_width_{peak}"
@@ -199,56 +174,23 @@ def update_peak_width_callback(sender, app_data, user_data: Tuple[RenderCallback
 def delete_user_peak_callback(sender, app_data, user_data: Tuple[MSData, int]):
     spectrum = get_global_msdata_ref()
     peak = user_data[1]
-    del spectrum.peaks[peak]
+    core_finding.delete_peak(spectrum, peak)
     update_user_peaks_table()
     dpg.delete_item(f"drag_line_{peak}")
     dpg.delete_item(f"peak_width_{peak}")
 
 
 def peaks_finder_callback(sender, app_data, user_data: RenderCallback):
-
     spectrum = get_global_msdata_ref()
-    threshold = dpg.get_value("peak_detection_threshold")
-    width = dpg.get_value("peak_detection_width")
-    distance = dpg.get_value("peak_detection_distance")
-    filter_window = get_smoothing_window()
-    baseline_window = dpg.get_value("baseline_window")
-    use_derivative2nd = dpg.get_value("use_2nd_derivative_checkbox")
-    if dpg.get_value("threshold_x100"):
-        threshold = threshold * 100
-    # Save parameters
-    spectrum.peak_detection_parameters["threshold"] = int(threshold)
-    spectrum.peak_detection_parameters["width"] = int(width)
-    spectrum.peak_detection_parameters["distance"] = int(distance)
-    spectrum.peak_detection_parameters["use_2nd_derivative"] = use_derivative2nd
-
-    # Scale with sampling rate
-    sampling_rate = np.mean(np.diff(spectrum.working_data[:, 0]))
-    max_width = 4 * width
-    width = width / sampling_rate
-    distance = distance / sampling_rate
-    peaks_finder(
-        spectrum,
-        threshold,
-        width,
-        max_width,
-        distance,
-        filter_window,
-        baseline_window,
-        use_derivative2nd,
-    )
+    peaks_centers = core_finding.detect_peaks(spectrum, finding_settings())
+    log(f"Detected {len(peaks_centers)} peaks at x = {peaks_centers}")
+    draw_found_peaks(spectrum)
     update_found_peaks_table(user_data)
 
 
 def peaks_clear_callback(sender, app_data, user_data: RenderCallback):
     spectrum = get_global_msdata_ref()
-    peak_to_delete = []
-    for old_peak in spectrum.peaks:
-        if spectrum.peaks[old_peak].user_added:
-            continue
-        peak_to_delete.append(old_peak)
-    for peak in peak_to_delete:
-        del spectrum.peaks[peak]
+    core_finding.clear_detected_peaks(spectrum)
     update_found_peaks_table(user_data=get_global_render_callback_ref())
     draw_found_peaks(spectrum)
 
@@ -288,108 +230,7 @@ def update_found_peaks_table(user_data: RenderCallback):
 def tick_peak_callback(sender, app_data, user_data: Tuple[RenderCallback, int]):
     spectrum = get_global_msdata_ref()
     peak = user_data[1]
-    spectrum.peaks[peak].do_not_fit = not spectrum.peaks[peak].do_not_fit
-    draw_found_peaks(spectrum)
-
-
-def peaks_finder(
-    spectrum: MSData,
-    threshold: int,
-    width: int,
-    max_width: int,
-    distance: int,
-    filter_window: int,
-    baseline_window: int,
-    use_derivative2nd: bool = True,
-):
-
-    spectrum.correct_baseline(baseline_window)
-    baseline = spectrum.baseline[:, 1]
-
-    if use_derivative2nd:
-        filtered = spectrum.get_2nd_derivative(filter_window)
-    else:
-        filtered = spectrum.get_filtered_data(filter_window)
-        filtered = np.where(
-            np.abs(filtered - baseline) <= threshold, 0, (filtered - baseline)
-        )
-    peaks, peaks_data = find_peaks(filtered, width=width, distance=distance)
-
-    # Delete previous peaks
-    peak_to_delete = []
-    for old_peak in spectrum.peaks:
-        # Do not delete custom peaks
-        if spectrum.peaks[old_peak].user_added:
-            continue
-
-        if (
-            spectrum.peaks[old_peak].x0_init > spectrum.working_data[:, 0][0]
-            and spectrum.peaks[old_peak].x0_init < spectrum.working_data[:, 0][-1]
-        ):
-            peak_to_delete.append(old_peak)
-    for peak in peak_to_delete:
-        del spectrum.peaks[peak]
-
-    try:
-        new_peak_index = (
-            max(
-                [
-                    key
-                    for key in spectrum.peaks.keys()
-                    if not spectrum.peaks[key].user_added
-                ]
-            )
-            + 1
-        )
-    except ValueError:
-        new_peak_index = 0
-
-    filtered_data = spectrum.get_filtered_data(
-        window_length=filter_window, baseline=True
-    )
-    # Iterate over the peaks and add them to the dictionary
-    i = 0
-    for peak in peaks:
-        sample = spectrum.working_data[:, 0][peak - 250 : peak + 250]
-        sampling_rate = np.mean(np.diff(sample))
-        width = peaks_data["widths"][i] * sampling_rate
-
-        if width > max_width:
-            width = max_width
-        if width <= 0:
-            width = 1
-        if np.isnan(width):
-            width = 1
-
-        A_init = filtered_data[peak]
-        if A_init < threshold:
-            continue
-
-        width_half = int(peaks_data["widths"][i] / 2)
-        search_start = max(0, peak - width_half)
-        search_end = min(len(filtered_data), peak + width_half)
-
-        local_region_x = spectrum.working_data[search_start:search_end, 0]
-        local_region_y = filtered_data[search_start:search_end]
-
-        # Find the index of maximum intensity in the local region
-        local_max_idx = np.argmax(local_region_y)
-        corrected_x0_init = (
-            local_region_x[local_max_idx] + spectrum.working_data[peak, 0]
-        ) / 2
-
-        # if use_derivative2nd:
-        #     width = width * 2  # 2nd derivative makes peaks thinner
-
-        new_peak = peak_params(
-            A_init=A_init, x0_init=float(corrected_x0_init), width=width
-        )
-        spectrum.peaks[new_peak_index] = new_peak
-        new_peak_index += 1
-        i += 1
-
-    peaks_centers = spectrum.working_data[:, 0][peaks]
-    log(f"Detected {len(peaks)} peaks at x = {peaks_centers}")
+    core_finding.toggle_peak_use(spectrum, peak)
     draw_found_peaks(spectrum)
 
 

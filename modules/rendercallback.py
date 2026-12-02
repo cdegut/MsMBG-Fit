@@ -1,27 +1,48 @@
-from dataclasses import dataclass
 from typing import List
-from modules.data_structures import MSData, get_global_msdata_ref
+from modules.data_structures import MSData, get_session
+from msmbg_core.session import Session
 import time as time
 import dearpygui.dearpygui as dpg
 import importlib
 
-from modules.finding_callback import get_smoothing_window
+from modules.finding_callback import finding_settings
+from msmbg_core import finding as core_finding
 
 
-@dataclass
 class RenderCallback:
-    spectrum: MSData
+    """
+    Desktop-side handle on the Session, plus the state that only the DearPyGUI
+    application needs (render-loop debounce, stop request).
+    """
 
-    def __post_init__(self):
-
+    def __init__(self, session: Session):
+        self.session = session
         self.last_baseline_corrected = time.time()
         self.baseline_correct_requested = False
-        self.mz_lines = {}
         self.stop_fitting = False
         self.wd_len: List = []
-        self.working_peak_list: List[int] = []
         self.iterations_done: int = 0
         self.finishing_delta_theta: float = 0.0
+
+    @property
+    def spectrum(self) -> MSData:
+        return self.session.spectrum
+
+    @property
+    def working_peak_list(self):
+        return self.session.working_peak_list
+
+    @working_peak_list.setter
+    def working_peak_list(self, value):
+        self.session.working_peak_list = value
+
+    @property
+    def mz_lines(self):
+        return self.session.mz_lines
+
+    @mz_lines.setter
+    def mz_lines(self, value):
+        self.session.mz_lines = value
 
     @property
     def fit_summary(self):
@@ -61,8 +82,7 @@ class RenderCallback:
 
     def correct_baseline(self):
 
-        window = dpg.get_value("baseline_window")
-        self.spectrum.correct_baseline(window)
+        core_finding.correct_baseline(self.spectrum, finding_settings())
 
         dpg.set_value(
             "baseline",
@@ -90,20 +110,16 @@ class RenderCallback:
     def display_2nd_derivative(self):
         if not dpg.get_value("show_smoothed_data_checkbox"):
             return
-        window = get_smoothing_window()
-        derivative2nd = self.spectrum.get_2nd_derivative(window)
-        if derivative2nd is not None and len(derivative2nd) != len(
-            self.spectrum.working_data
-        ):
-            print("2nd derivative length mismatch.")
+        derivative2nd = core_finding.second_derivative(self.spectrum, finding_settings())
+        if derivative2nd is None:
+            print("2nd derivative unavailable.")
             return
         dpg.set_value(
             "derivative2nd", [self.spectrum.working_data[:, 0].tolist(), derivative2nd]
         )
 
 
-spectrum = get_global_msdata_ref()
-render_callback_global_ref = RenderCallback(spectrum)
+render_callback_global_ref = RenderCallback(get_session())
 
 
 def get_global_render_callback_ref() -> RenderCallback:

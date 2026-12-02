@@ -1,10 +1,11 @@
 import os
+import zipfile
 from typing import Optional
 import dearpygui.dearpygui as dpg
-from modules.data_structures import MSData
-from modules.finding_callback import set_smoothing_window
+from modules.data_structures import MSData, get_session
+from modules.finding_callback import finding_settings, set_smoothing_window
 from modules.finding_dpg import data_clipper
-from modules.matching import draw_mz_lines
+from modules.matching import draw_mz_lines, matching_settings
 import pandas as pd
 from modules.finding import (
     draw_found_peaks,
@@ -12,11 +13,12 @@ from modules.finding import (
     update_user_peaks_table,
     redraw_user_peaks,
 )
-from modules.fitting.MBGfit import update_peak_starting_points
+from modules.fitting.MBGfit import fit_settings, update_peak_starting_points
 from modules.fitting.dpg_callbacks import draw_fitted_peaks, show_stop_reason
 from modules.fitting.fitting_quality import laplace_covariance_analysis
 from modules.matching_dpg import peak_series_callback
 from modules.utils import log
+from msmbg_core.session_file import SessionFileError, read_session, save_session
 
 
 def initialise_windows(render_callback):
@@ -134,6 +136,7 @@ def file_dialog_load_saved_data(render_callback):
         width=700,
         height=400,
     ):
+        dpg.add_file_extension(".msmbg", color=(54, 92, 45, 255), custom_text="[msmbg]")
         dpg.add_file_extension(".pkl", color=(54, 92, 45, 255), custom_text="[pkl]")
 
 
@@ -147,6 +150,7 @@ def file_dialog_save_data(render_callback):
         width=700,
         height=400,
     ):
+        dpg.add_file_extension(".msmbg", color=(54, 92, 45, 255), custom_text="[msmbg]")
         dpg.add_file_extension(".pkl", color=(54, 92, 45, 255), custom_text="[pkl]")
 
 
@@ -175,24 +179,60 @@ def open_file_callback(sender, app_data, user_data):
         load_excel(app_data["file_path_name"], render_callback)
 
 
+def show_saved_settings():
+    """Set the widgets that initialise_windows does not set from a loaded session."""
+    session = get_session()
+    fit, matching = session.fit, session.matching
+    dpg.set_value("threshold_x100", session.finding.detection_threshold_x100)
+    dpg.set_value("fitting_iterations", fit.max_iterations)
+    dpg.set_value("theta_threshold_selector", fit.theta_threshold)
+    dpg.set_value("fitting_r2", fit.r2_threshold)
+    dpg.set_value("fitting_r2_flat", fit.r2_flat_percent)
+    dpg.set_value("use_filtered", fit.use_filtered)
+    dpg.set_value("use_gaussian", fit.use_gaussian)
+    dpg.set_value("use_reduced", fit.use_reduced)
+    dpg.set_value("accept_only_improving", fit.accept_only_improving)
+    dpg.set_value("refinement_width", matching.refinement_width)
+    dpg.set_value("hide_bad_peaks", matching.hide_bad_peaks)
+    for k, series in enumerate(matching.series):
+        dpg.set_value(f"compare_checkbox_{k}", series.compare)
+        dpg.set_value(f"compare_set_{k}", series.compare_set)
+
+
 def open_pkl_callback(sender, app_data, user_data):
+    """Open a saved session: a .msmbg file, or a .pkl file of an earlier version."""
     render_callback = user_data
     spectrum: MSData = user_data.spectrum
-    log(f"Path: {app_data['file_path_name']}")
-    spectrum.load_from_file(app_data["file_path_name"])
+    path = app_data["file_path_name"]
+    log(f"Path: {path}")
+    try:
+        read_session(path, into=get_session())
+    except (SessionFileError, OSError) as error:
+        log(f"Could not open the session: {error}")
+        return
     if len(spectrum.original_data) == 0:
         log("This file contains no spectrum data (empty session saved?)")
         return
+    if zipfile.is_zipfile(path):  # a .pkl file holds none of these settings
+        show_saved_settings()
     initialise_windows(render_callback)
-    show_dataset_name(app_data["file_path_name"])
+    show_dataset_name(path)
 
 
 def save_pkl_callback(sender, app_data, user_data):
+    """Save the session as .msmbg, or as a pickle when the name ends in .pkl."""
     render_callback = user_data
     spectrum: MSData = user_data.spectrum
-    log(f"Path: {app_data['file_path_name']}")
-    spectrum.save_to_file(app_data["file_path_name"])
-    show_dataset_name(app_data["file_path_name"])
+    path = app_data["file_path_name"]
+    log(f"Path: {path}")
+    if path.lower().endswith(".pkl"):
+        spectrum.save_to_file(path)
+    else:
+        finding_settings()
+        fit_settings()
+        matching_settings()
+        save_session(get_session(), path)
+    show_dataset_name(path)
 
 
 def load_excel(file_path, render_callback):

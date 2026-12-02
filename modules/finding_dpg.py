@@ -4,7 +4,12 @@ from modules.data_structures import MSData, get_global_msdata_ref
 from modules.finding import peaks_clear_callback, peaks_finder_callback, add_peak
 from modules.rendercallback import RenderCallback, get_global_render_callback_ref
 import numpy as np
-from modules.finding_callback import get_smoothing_window, set_smoothing_window
+from modules.finding_callback import (
+    finding_settings,
+    get_smoothing_window,
+    set_smoothing_window,
+)
+from msmbg_core import finding as core_finding
 
 
 def finding_window(render_callback):
@@ -236,15 +241,8 @@ def finding_window(render_callback):
 
 def data_clipper():
     spectrum = get_global_msdata_ref()
-    L_clip = dpg.get_value("L_data_clipping")
-    R_clip = dpg.get_value("R_data_clipping")
-    if L_clip >= R_clip:
+    if not core_finding.clip(spectrum, finding_settings()):
         return
-    if len(spectrum.original_data) <= 2:
-        return
-
-    spectrum.clip_data(L_clip, R_clip)
-    spectrum.request_baseline_update()
 
     dpg.set_value(
         "original_series",
@@ -280,8 +278,7 @@ def filter_data():
     if not dpg.get_value("show_smoothed_data_checkbox"):
         return
     spectrum = get_global_msdata_ref()
-    window_length = get_smoothing_window()
-    filtered = spectrum.get_filtered_data(window_length)
+    filtered = core_finding.smoothed(spectrum, finding_settings())
     dpg.set_value("filtered_series", [spectrum.working_data[:, 0].tolist(), filtered])
     if dpg.get_value("show_derivative2nd_checkbox"):
         get_global_render_callback_ref().display_2nd_derivative()
@@ -289,7 +286,7 @@ def filter_data():
 
 def toggle_baseline():
     spectrum = get_global_msdata_ref()
-    spectrum.baseline_toggle = not spectrum.baseline_toggle
+    spectrum.baseline_toggle = finding_settings().baseline_correction
     spectrum.request_baseline_update()
 
 
@@ -399,7 +396,7 @@ def move_threshold_callback():
 
 def auto_window_callback():
     spectrum = get_global_msdata_ref()
-    optimal_window = spectrum.get_smoothing_window()
+    optimal_window = core_finding.optimal_smoothing_window(spectrum)
     print(f"Optimal smoothing window: {optimal_window}")
     optimal_window = log(optimal_window, 10)
     set_smoothing_window(optimal_window)
@@ -421,19 +418,11 @@ def data_clipper_button(sender: str):
 
 def estimate_optimal_width_callback(sender=None, app_data=None, user_data=None):
     spectrum: MSData = get_global_msdata_ref()
-    avg_length, spike_count, spike_info = spectrum.get_average_spike_length(
-        min_spike_width=1, use_baseline_corrected=True
-    )
-    if spike_count == 0:
-        print("No spikes detected for width estimation.")
+    estimate = core_finding.estimate_detection_width(spectrum)
+    if estimate is None:
+        print("No spikes or sampling rate: the detection width cannot be estimated.")
         return
-    sampling_rate = spectrum.guess_sampling_rate()
-    if sampling_rate is None:
-        print("Unable to estimate sampling rate for width estimation.")
-        return
-
-    optimal_width = int(avg_length * sampling_rate * 0.5)
-    optimal_width = optimal_width if optimal_width >= 2 else 2
+    optimal_width, spike_count = estimate
     print(
         f"Estimated optimal peak detection width: {optimal_width} (based on {spike_count} spikes)"
     )
@@ -445,9 +434,8 @@ def show_smoothed_data():
     if not dpg.get_value("show_smoothed_data_checkbox"):
         dpg.delete_item("filtered_series")
     else:
-        window = get_smoothing_window()
         spectrum = get_global_msdata_ref()
-        filtered_serie = spectrum.get_filtered_data(window)
+        filtered_serie = core_finding.smoothed(spectrum, finding_settings())
         dpg.add_line_series(
             spectrum.working_data[:, 0].tolist(),
             filtered_serie,

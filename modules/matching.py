@@ -1,47 +1,49 @@
-from dataclasses import dataclass
-import re
-from turtle import mode
-from typing import List, Tuple
+"""
+Matching tab: the computation is in msmbg_core.matching; this module copies the
+widgets into the session settings and draws the result.
+"""
+
+from typing import List
+
 import dearpygui.dearpygui as dpg
 import numpy as np
-from modules.rendercallback import RenderCallback, get_global_render_callback_ref
-from modules.math import bi_gaussian, bi_Lorentzian
-from modules.var import colors_list
+
+from modules.data_structures import get_global_msdata_ref, get_session
 from modules.dpg_style import peak_label_color
-from modules.data_structures import MSData, MatchedWith, get_global_msdata_ref
+from modules.math import bi_gaussian, bi_Lorentzian
+from modules.rendercallback import RenderCallback, get_global_render_callback_ref
+from modules.var import colors_list
+from msmbg_core import matching as core_matching
+from msmbg_core.matching import (  # noqa: F401  (re-exported)
+    MatchQualityMetrics,
+    MatchingResult,
+    closed_geometric_mean_shares,
+)
+from msmbg_core.settings import MAX_MATCHING_SERIES, MatchingSettings
+
+
+def matching_settings() -> MatchingSettings:
+    """Copy the Matching tab widgets into the session settings."""
+    settings = get_session().matching
+    settings.nb_series = dpg.get_value("nb_peak_series")
+    settings.block_width = dpg.get_value("block_width")
+    settings.refinement_width = dpg.get_value("refinement_width")
+    settings.hide_bad_peaks = bool(dpg.get_value("hide_bad_peaks"))
+    for k in range(MAX_MATCHING_SERIES):
+        series = settings.series[k]
+        series.molecular_weight = dpg.get_value(f"molecular_weight_{k}")
+        series.charges = dpg.get_value(f"charges_{k}")
+        series.nb_peaks = dpg.get_value(f"nb_peak_show_{k}")
+        series.compare = bool(dpg.get_value(f"compare_checkbox_{k}"))
+        series.compare_set = int(dpg.get_value(f"compare_set_{k}"))
+    return settings
 
 
 def draw_mz_lines(sender, app_data, user_data: int):
-    render_callback: RenderCallback = get_global_render_callback_ref()
     k = int(user_data)
-
-    mw: int = dpg.get_value(f"molecular_weight_{k}")
-    charges: int = dpg.get_value(f"charges_{k}")
-    nb_peak_show: int = dpg.get_value(f"nb_peak_show_{k}")
-    try:
-        render_callback.spectrum.matching_data[k] = [mw, charges, nb_peak_show]
-    except IndexError:
-        new_matching_data = [[], [], [], [], [], [], [], [], [], []]
-        for i in range(len(render_callback.spectrum.matching_data)):
-            new_matching_data[i] = render_callback.spectrum.matching_data[i]
-        render_callback.spectrum.matching_data = new_matching_data
-        render_callback.spectrum.matching_data[k] = [mw, charges, nb_peak_show]
-
-    mz_l = []
-    z_l = []
-    z_mz = []
-
-    for i in range(nb_peak_show):
-        z = charges - i
-        if z == 0:
-            break
-        mz = (mw + z * 0.007) / z
-        mz_l.append(mz)
-        z_l.append(z)
-        z_mz.append((z, mz))
-
-    update_theorical_peak_table(k, mz_l, z_l)
-    render_callback.mz_lines[k] = z_mz
+    matching_settings()
+    lines = core_matching.update_series_lines(get_session(), k)
+    update_theorical_peak_table(k, [mz for _, mz in lines], [z for z, _ in lines])
     redraw_blocks()
 
 
@@ -72,24 +74,26 @@ def update_theorical_peak_table(k: int, mz_list: List[float], z_list):
                     pass
 
 
-def hidden_in_matching(spectrum: MSData, peak: int) -> bool:
-    """Peaks not ticked 'Good' in the peak table are left out of matching when asked."""
-    return bool(dpg.get_value("hide_bad_peaks")) and spectrum.peaks[peak].is_bad
+def show_texts(texts: dict):
+    """Write the texts of a matching result, {(name, series): text}, in the tab."""
+    for (name, k), text in texts.items():
+        dpg.set_value(f"{name}_{k}", text)
 
 
 def redraw_blocks():
+    """Recompute the matching and draw it."""
     render_callback = get_global_render_callback_ref()
     show_matched_peaks(render_callback, clear=True)
-    spectrum = get_global_msdata_ref()
+    session = get_session()
+    spectrum = session.spectrum
     if len(spectrum.baseline_corrected) == 0:
         return
     try:
         block_height = max(spectrum.baseline_corrected[:, 1]) / 20
     except TypeError:
         return
-    block_width = dpg.get_value("block_width")
-    spectrum.block_width = block_width
-    spectrum.matching_series = dpg.get_value("nb_peak_series")
+    settings = matching_settings()
+    block_width = settings.block_width
 
     # Delete previous peaks and annotation
     for alias in dpg.get_aliases():
@@ -100,550 +104,85 @@ def redraw_blocks():
         ):
             dpg.delete_item(alias)
 
-    for peak in spectrum.peaks:
-        # Reset before skipping: a hidden peak must not keep an old match (the
-        # integral ratios and the matched peak plots read matched_with)
-        spectrum.peaks[peak].matched_with = []
-        if not spectrum.peaks[peak].fitted or hidden_in_matching(spectrum, peak):
-            continue
+    result = core_matching.compute_matching(session)
+    if result is None:
+        return
 
-        if spectrum.peaks[peak].regression_fct[0] == 0:
-            regression_0 = 0
+    for block in result.blocks:
+        if block.matches:  # the block takes the colour of the last matched series
+            block_color = tuple(list(colors_list[block.matches[-1].set]) + [100])
         else:
-            regression_0 = (
-                -spectrum.peaks[peak].regression_fct[1]
-                / spectrum.peaks[peak].regression_fct[0]
-            )
-        regression_x = regression_0 + spectrum.peaks[peak].sigma_L * 5
-        regression_y = (
-            spectrum.peaks[peak].regression_fct[0] * regression_x
-            + spectrum.peaks[peak].regression_fct[1]
-        )
-
-        # non matched blocks
+            block_color = (246, 32, 24, 128)
         dpg.draw_line(
-            (regression_0, block_height),
-            (regression_0, -25),
+            (block.position, block_height),
+            (block.position, -25),
             parent="peak_matching_plot",
-            color=(246, 32, 24, 128),
+            color=block_color,
             thickness=block_width,
-            tag=f"fitted_peak_matching_{peak}",
+            tag=f"fitted_peak_matching_{block.peak}",
         )
         dpg.add_plot_annotation(
-            label=f"Peak {peak}",
-            default_value=(regression_0, 0),
+            label=f"Peak {block.peak}",
+            default_value=(block.position, 0),
             offset=(15, 15),
-            color=peak_label_color(spectrum.peaks[peak].is_bad),
+            color=peak_label_color(block.is_bad),
             clamped=False,
             parent="peak_matching_plot",
-            tag=f"peak_annotation_matching_{peak}_gray",
+            tag=f"peak_annotation_matching_{block.peak}_gray",
         )
-
-        for k in render_callback.mz_lines.keys():
-            if int(k) >= dpg.get_value("nb_peak_series"):
-                continue
-            mz_lines = render_callback.mz_lines[k]
-            color = colors_list[k]
-            transparent_color = list(color)
-            transparent_color.append(100)
-            transparent_color = tuple(transparent_color)
-
-            # find matched blocks
-            for z_mz in mz_lines:
-                if (
-                    z_mz[1] > regression_0 - block_width / 2
-                    and z_mz[1] < regression_0 + block_width / 2
-                ):
-                    dpg.delete_item(f"fitted_peak_matching_{peak}")
-                    dpg.delete_item(f"mz_lines_{k}_{z_mz[0]}")
-                    dpg.draw_line(
-                        (z_mz[1], -50),
-                        (z_mz[1], block_height * 1.5),
-                        parent="peak_matching_plot",
-                        tag=f"mz_lines_{k}_{z_mz[0]}",
-                        color=colors_list[k],
-                        thickness=1,
-                    )
-                    dpg.draw_line(
-                        (regression_0, block_height),
-                        (regression_0, -25),
-                        parent="peak_matching_plot",
-                        color=transparent_color,
-                        thickness=block_width,
-                        tag=f"fitted_peak_matching_{peak}",
-                    )
-                    if spectrum.peaks[peak].matched_with != []:
-                        offset = len(spectrum.peaks[peak].matched_with) * 18
-                    else:
-                        offset = 0
-                    spectrum.peaks[peak].matched_with.append(
-                        MatchedWith(k, z_mz[0], z_mz[1] * z_mz[0], 1.0)
-                    )
-                    if not dpg.does_alias_exist(
-                        f"peak_annotation_matching_{k}_{z_mz[0]}"
-                    ):
-                        x0_fit = spectrum.peaks[peak].x0_refined
-                        y_mbg = spectrum.calculate_mbg(x0_fit)
-                        dpg.add_plot_annotation(
-                            label=f"{k}:{z_mz[0]}+",
-                            default_value=(x0_fit, y_mbg),
-                            offset=(15, -15 - offset),
-                            color=color,
-                            clamped=False,
-                            parent="peak_matching_plot",
-                            tag=f"peak_annotation_matching_{k}_{z_mz[0]}",
-                        )
-
-    # Draw the line annotations of unmatched peaks
-    for k in render_callback.mz_lines.keys():
-        if int(k) >= dpg.get_value("nb_peak_series"):
-            continue
-
-        mz_lines = render_callback.mz_lines[k]
-        color = colors_list[k]
-        for z_mz in mz_lines:
-            line = z_mz[1]
-            center_slice = render_callback.spectrum.baseline_corrected[:, 1][
-                (render_callback.spectrum.baseline_corrected[:, 0] > line - 0.5)
-                & (render_callback.spectrum.baseline_corrected[:, 0] < line + 0.5)
-            ]
-            max_y = max(center_slice) if len(center_slice) > 0 else 0
-
-            if dpg.does_alias_exist(f"mz_lines_{k}_{z_mz[0]}"):
-                dpg.delete_item(f"mz_lines_{k}_{z_mz[0]}")
-
-            dpg.draw_line(
-                (line, -50),
-                (line, max_y),
+        for label in block.labels:
+            dpg.add_plot_annotation(
+                label=f"{label.series}:{label.charge}+",
+                default_value=(label.x, label.y),
+                offset=(15, -15 - label.stack * 18),
+                color=colors_list[label.series],
+                clamped=False,
                 parent="peak_matching_plot",
-                tag=f"mz_lines_{k}_{z_mz[0]}",
-                color=colors_list[k],
-                thickness=1,
+                tag=f"peak_annotation_matching_{label.series}_{label.charge}",
             )
-            if not dpg.does_alias_exist(f"peak_annotation_matching_{k}_{z_mz[0]}"):
-                dpg.add_plot_annotation(
-                    label=f"{k}:{z_mz[0]}+",
-                    default_value=(z_mz[1], 0),
-                    offset=(-15, -15 - k * 15),
-                    color=colors_list[k],
-                    clamped=False,
-                    parent="peak_matching_plot",
-                    tag=f"peak_annotation_matching_not_{k}_{z_mz[1]}",
-                )
 
-    matching_quality(render_callback)
-    check_mass_difference(render_callback)
+    for line in result.lines:
+        k = line.series
+        if dpg.does_alias_exist(f"mz_lines_{k}_{line.charge}"):
+            dpg.delete_item(f"mz_lines_{k}_{line.charge}")
+        dpg.draw_line(
+            (line.mz, -50),
+            (line.mz, line.height),
+            parent="peak_matching_plot",
+            tag=f"mz_lines_{k}_{line.charge}",
+            color=colors_list[k],
+            thickness=1,
+        )
+        if not dpg.does_alias_exist(f"peak_annotation_matching_{k}_{line.charge}"):
+            dpg.add_plot_annotation(
+                label=f"{k}:{line.charge}+",
+                default_value=(line.mz, 0),
+                offset=(-15, -15 - k * 15),
+                color=colors_list[k],
+                clamped=False,
+                parent="peak_matching_plot",
+                tag=f"peak_annotation_matching_not_{k}_{line.mz}",
+            )
+
+    show_texts(result.texts)
 
 
 def show_projection(user_data: RenderCallback):
     redraw_blocks()
 
 
-@dataclass
-class MatchQualityMetrics:
-    peaks: int
-    rmsd: float
-    score: float
-    widths: Tuple[float, float]
-
-
-def calculate_quality_score(
-    render_callback: RenderCallback, k: int, shift=0
-) -> MatchQualityMetrics:
-    spectrum = get_global_msdata_ref()
-    mz_lines = render_callback.mz_lines[k]
-    block_width = dpg.get_value("block_width")
-    squares = []
-    widths = []
-    integrals = []
-
-    for z_mz in mz_lines:
-        for peak in spectrum.peaks:
-            if not spectrum.peaks[peak].fitted or hidden_in_matching(spectrum, peak):
-                continue
-
-            integrals.append(spectrum.peaks[peak].integral)
-            try:
-                regression_0 = (
-                    -spectrum.peaks[peak].regression_fct[1]
-                    / spectrum.peaks[peak].regression_fct[0]
-                )
-            except ZeroDivisionError:
-                regression_0 = 0
-            z_mz_shifted = z_mz[1] + (shift / z_mz[0])
-            if (
-                z_mz_shifted > regression_0 - block_width / 2
-                and z_mz_shifted < regression_0 + block_width / 2
-            ):
-                square_distance = (z_mz_shifted - regression_0) ** 2
-                squares.append(square_distance)
-                widths.append(
-                    spectrum.peaks[peak].sigma_L + spectrum.peaks[peak].sigma_R
-                )
-
-    peaks = len(squares)
-
-    if peaks > 0:
-        rmsd = np.sqrt(np.mean(squares))
-        score = (1 / rmsd) * 100 + (len(squares) * 20)
-
-        return MatchQualityMetrics(
-            peaks=peaks,
-            rmsd=rmsd,
-            score=score,
-            widths=(float(np.median(widths)), float(np.std(widths))),
-        )
-    else:
-        return MatchQualityMetrics(
-            peaks=0,
-            rmsd=0,
-            score=0,
-            widths=(0, 0),
-        )
-
-
-def series_integral_quality(k: int):
-    spectrum = get_global_msdata_ref()
-    render_callback = get_global_render_callback_ref()
-    mz_lines = render_callback.mz_lines[k]
-    integrals = []
-
-    for z_mz in mz_lines:
-        for peak in spectrum.peaks:
-            if not spectrum.peaks[peak].fitted or hidden_in_matching(spectrum, peak):
-                continue
-            matched = spectrum.peaks[peak].matched_with
-            for m in matched:
-                if m.set == k and m.charge == z_mz[0]:
-                    integrals.append(spectrum.peaks[peak].integral)
-
-
-def analyze_series(k: int):
-    """Analyze if matched peak integrals follow a bi-gaussian distribution pattern"""
-    spectrum = get_global_msdata_ref()
-    render_callback = get_global_render_callback_ref()
-    mz_lines = render_callback.mz_lines[k]
-
-    # Collect charge states and their corresponding integrals
-    charge_integral_pairs = []
-
-    for z_mz in mz_lines:
-        for peak in spectrum.peaks:
-            if not spectrum.peaks[peak].fitted or hidden_in_matching(spectrum, peak):
-                continue
-
-            matched = spectrum.peaks[peak].matched_with
-            for m in matched:
-                if m.set == k and m.charge == z_mz[0]:
-                    charge_integral_pairs.append(
-                        (z_mz[0], spectrum.peaks[peak].integral)
-                    )
-
-    if len(charge_integral_pairs) < 3:
-        print(
-            f"Series {k}: Not enough points for distribution analysis (need at least 3)"
-        )
-        return
-
-    # Sort by charge state
-    charge_integral_pairs.sort(key=lambda x: x[0])
-    charges = np.array([x[0] for x in charge_integral_pairs])
-    integrals = np.array([x[1] for x in charge_integral_pairs])
-
-    # print(f"\nSeries {k} - Charge State Distribution Analysis:")
-    # print(f"Charges: {charges}")
-    # print(f"Integrals: {integrals}")
-
-    # Find the peak (maximum intensity)
-    max_idx = np.argmax(integrals)
-    max_charge = charges[max_idx]
-    max_integral = integrals[max_idx]
-
-    # Check for unimodality
-    is_unimodal = True
-    mode_count = 0
-
-    if integrals[0] > integrals[1]:
-        mode_count += 1
-    if integrals[-1] > integrals[-2]:
-        mode_count += 1
-
-    # Count local maxima (peaks in the distribution)
-    for i in range(1, len(integrals) - 1):
-        if integrals[i] > integrals[i - 1] and integrals[i] > integrals[i + 1]:
-            mode_count += 1
-            if mode_count > 1:
-                is_unimodal = False
-
-    if not is_unimodal:
-        print(f"WARNING: Series {k} is not unimodal")
-    return mode_count
-
-
-def matching_quality(render_callback: RenderCallback):
-    for k in render_callback.mz_lines.keys():
-        quality_metrics = calculate_quality_score(render_callback, k)
-
-        if quality_metrics.peaks > 1:
-            dpg.set_value(
-                f"series_quality_score_{k}",
-                f"{quality_metrics.peaks} Peaks - Score: {quality_metrics.score:.2f}",
-            )
-            dpg.set_value(
-                f"series_quality_rmsd_{k}", f"RMSD: {quality_metrics.rmsd:.2f}"
-            )
-            dpg.set_value(
-                f"series_quality_width_{k}",
-                f"mean Width: {quality_metrics.widths[0]:.2f} ± {quality_metrics.widths[1]:.2f}",
-            )
-
-        elif quality_metrics.peaks == 1:
-            dpg.set_value(f"series_quality_rmsd_{k}", f"Only 1 peak match")
-            dpg.set_value(f"series_quality_rmsd_{k}", f"RMSD:")
-            dpg.set_value(
-                f"series_quality_width_{k}",
-                f"mean Width: {quality_metrics.widths[0]:.2f}",
-            )
-        else:
-            dpg.set_value(f"series_quality_rmsd_{k}", f"No matching peaks")
-            dpg.set_value(f"series_quality_rmsd_{k}", f"RMSD centers:")
-            dpg.set_value(f"series_quality_width_{k}", f"mean Width:")
-
-        modes = analyze_series(int(k))
-        if modes == 1:
-            dpg.set_value(f"series_quality_modes_{k}", f"Unimodal distribution")
-        else:
-            dpg.set_value(
-                f"series_quality_modes_{k}", f"Warning! {modes} modes detected"
-            )
-
-
 def refine_matching(sender, app_data, user_data: int):
-    refinement_width = dpg.get_value("refinement_width")
     k = user_data
-    local_score = []
-    render_callback = get_global_render_callback_ref()
-
-    for shift in range(-refinement_width, refinement_width + 1, 1):
-        quality_metrics = calculate_quality_score(render_callback, k, shift)
-        local_score.append(
-            (shift, quality_metrics.peaks, quality_metrics.rmsd, quality_metrics.score)
-        )
-
-    max_peaks = max(local_score, key=lambda x: x[1])[1]
-    best_rmsd = min([x for x in local_score if x[1] == max_peaks], key=lambda x: x[2])
-    new_mw = dpg.get_value(f"molecular_weight_{k}") + best_rmsd[0]
-
+    matching_settings()
+    new_mw = core_matching.refine_series(get_session(), k)
     dpg.set_value(f"molecular_weight_{k}", new_mw)
     draw_mz_lines(None, None, user_data=k)
-    analyze_series(k)
-
-
-def check_mass_difference(render_callback: RenderCallback):
-    for k in range(0, 10):
-        mw_set_i = dpg.get_value(f"compare_set_{k}")
-        mw_set1 = dpg.get_value(f"molecular_weight_{mw_set_i}")
-        mw = dpg.get_value(f"molecular_weight_{k}")
-        diff = mw - mw_set1
-        dpg.set_value(f"MW_diff_{k}", f"d{diff}")
-    check_integral_ratio()
-
-
-# def check_integral_ratio():
-#     for k in range(0, 10):
-#         compare_to = int(dpg.get_value(f"compare_set_{k}"))
-#         integral_set_to = []
-#         integral_set_k = []
-#         spectrum = get_global_msdata_ref()
-
-#         for peak in spectrum.peaks:
-#             if not spectrum.peaks[peak].fitted:
-#                 continue
-#             matched = spectrum.peaks[peak].matched_with
-#             if matched == []:
-#                 continue
-
-#             if matched[0].set == compare_to:
-#                 integral_set_to.append(
-#                     [
-#                         matched[0].charge,
-#                         spectrum.peaks[peak].integral,
-#                         spectrum.peaks[peak].se_integral,
-#                     ]
-#                 )
-#             if matched[0].set == k:
-#                 integral_set_k.append(
-#                     [
-#                         matched[0].charge,
-#                         spectrum.peaks[peak].integral,
-#                         spectrum.peaks[peak].se_integral,
-#                     ]
-#                 )
-
-#         ratios = []
-#         zs = []
-
-#         for z1, int_to, se_to in integral_set_to:
-#             for z2, int_k, se_k in integral_set_k:
-#                 if z1 == z2:
-#                     # Skip if denominator is zero or either integral is non-positive
-#                     if int_to <= 0 or int_k <= 0:
-#                         continue
-
-#                     ratio = int_k / int_to
-
-#                     # Calculate ratio SE using error propagation if both SEs are available and non-zero
-#                     if se_to > 0 and se_k > 0:
-#                         ratio_se = ratio * np.sqrt(
-#                             (se_to / int_to) ** 2 + (se_k / int_k) ** 2
-#                         )
-#                     else:
-#                         ratio_se = 0  # Mark as no SE available
-
-#                     ratios.append((ratio, ratio_se))
-#                     zs.append(z1)
-
-#         if len(ratios) > 0:
-#             # Extract ratio values and their standard errors
-#             ratio_values = np.array([r[0] for r in ratios])
-#             ratio_ses = np.array([r[1] for r in ratios])
-
-#             # Check for positive values before taking log
-#             if np.all(ratio_values > 0):
-#                 geometric_mean = np.exp(np.mean(np.log(ratio_values)))
-
-#                 # Calculate geometric mean SE
-#                 if np.any(ratio_ses == 0):
-#                     # If any SE is missing, use sample standard error of log-transformed values
-#                     geometric_mean_se = (
-#                         np.std(np.log(ratio_values), ddof=1)
-#                         * geometric_mean
-#                         / np.sqrt(len(ratio_values))
-#                     )
-#                 else:
-
-#                     # Combine both sources of uncertainty:
-#                     # 1. Measurement uncertainty (from error propagation)
-#                     # 2. Sample variance (between-ratio variability)
-
-#                     # Measurement uncertainty contribution
-#                     relative_ses = ratio_ses / ratio_values
-#                     measurement_var = np.mean(relative_ses**2)
-
-#                     # Sample variance contribution (variability between ratios)
-#                     sample_var = np.var(np.log(ratio_values), ddof=1) / len(
-#                         ratio_values
-#                     )
-
-#                     # Total variance is the sum (assuming independence)
-#                     total_var = measurement_var + sample_var
-
-#                     geometric_mean_se = geometric_mean * np.sqrt(total_var)
-
-#                 dpg.set_value(
-#                     f"Integral_ratio_{k}",
-#                     f"{geometric_mean:.2f} ± {geometric_mean_se:.2f} using {len(zs)} peaks",
-#                 )
-#             else:
-#                 print(f"Warning: Non-positive ratio values found for set {k}")
-#                 dpg.set_value(f"Integral_ratio_{k}", "Error: Invalid ratios")
 
 
 def check_integral_ratio():
-
-    max_set = dpg.get_value("nb_peak_series")
-    selected_sets = []
-    for k in range(0, max_set):
-        if dpg.get_value(f"compare_checkbox_{k}"):
-            selected_sets.append(k)
-    spectrum = get_global_msdata_ref()
-
-    def matches(peak):  # older files store plain numbers here: skip them
-        return [m for m in spectrum.peaks[peak].matched_with if isinstance(m, MatchedWith)]
-
-    ions_lists = [[]]
-    for peak_set in selected_sets:
-        ions_list = []
-        for peak in spectrum.peaks:
-            for match in matches(peak):
-                if match.set == peak_set:
-                    ions_list.append(match.charge)
-        ions_lists.append(ions_list)
-
-    useful_ions = set(ions_lists[1]) if len(ions_lists) > 1 else set()
-    for ions in ions_lists[2:]:
-        useful_ions &= set(ions)
-
-    ions = sorted(useful_ions)
-    if not ions:
-        for peak_set in selected_sets:
-            dpg.set_value(f"Integral_ratio_{peak_set}", "No charge state in common")
-        return
-
-    # Peaks of each set at each charge state (ion)
-    set_ion_peaks: dict[tuple[int, int], list[int]] = {
-        (k, ion): [] for k in selected_sets for ion in ions
-    }
-    for peak in spectrum.peaks:
-        for match in matches(peak):
-            if match.set in selected_sets and match.charge in useful_ions:
-                set_ion_peaks[(match.set, match.charge)].append(peak)
-
-    shares, errors = closed_geometric_mean_shares(spectrum, selected_sets, ions, set_ion_peaks)
-    for k, peak_set in enumerate(selected_sets):
-        dpg.set_value(
-            f"Integral_ratio_{peak_set}",
-            f"{shares[k]:.2f} ± {errors[k]:.3f} using {len(ions)} ions",
-        )
-
-
-def closed_geometric_mean_shares(
-    spectrum: MSData,
-    sets: list[int],
-    ions: list[int],
-    set_ion_peaks: dict[tuple[int, int], list[int]],
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Relative abundance of each set: share of the charge-state total, averaged over
-    charge states as a geometric mean, then closed (divided by the sum) so the
-    shares add up to 1 (centre of compositional data).
-
-    Standard errors combine
-    - the measurement error, propagated from the peak integrals with their full
-      covariance (Laplace correlations, see MSData.integral_covariance): overlapping
-      species are anticorrelated, and each species is part of the total;
-    - the scatter between charge states (sample covariance of the log shares).
-    Both are propagated through the closure.
-    """
-    n, K = len(ions), len(sets)
-    peaks = sorted({p for ps in set_ion_peaks.values() for p in ps})
-    col = {p: i for i, p in enumerate(peaks)}
-    integral = np.array([spectrum.peaks[p].integral for p in peaks])
-
-    # Log shares L[z, k] and gradient of their mean m_k w.r.t. the peak integrals
-    L = np.zeros((n, K))
-    G = np.zeros((K, len(peaks)))
-    for z, ion in enumerate(ions):
-        set_totals = [sum(integral[col[p]] for p in set_ion_peaks[(k, ion)]) for k in sets]
-        total = sum(set_totals)
-        for k, peak_set in enumerate(sets):
-            L[z, k] = np.log(set_totals[k] / total)
-            for p in set_ion_peaks[(peak_set, ion)]:
-                G[k, col[p]] += 1 / (n * set_totals[k])
-            for other in sets:
-                for p in set_ion_peaks[(other, ion)]:
-                    G[k, col[p]] -= 1 / (n * total)
-
-    geo = np.exp(L.mean(axis=0))
-    shares = geo / geo.sum()
-    # Closure s = geo / sum(geo): ds = diag(s) (I - 1 s^T) dm
-    J = np.diag(shares) @ (np.eye(K) - np.outer(np.ones(K), shares))
-
-    cov_m = G @ spectrum.integral_covariance(peaks) @ G.T
-    if n > 1:
-        cov_m = cov_m + np.atleast_2d(np.cov(L, rowvar=False, ddof=1)) / n
-    cov_s = J @ cov_m @ J.T
-    return shares, np.sqrt(np.clip(np.diag(cov_s), 0, None))
+    matching_settings()
+    texts = core_matching.integral_ratio_texts(get_session())
+    show_texts({("Integral_ratio", k): text for k, text in texts.items()})
 
 
 def print_to_terminal():
@@ -652,43 +191,12 @@ def print_to_terminal():
     if not spectrum.peaks:
         print("No peaks found.")
         return
-    # Collect peaks grouped by the first value of matched_with
-    grouped_peaks = {}
-    for peak in spectrum.peaks:
-        if not spectrum.peaks[peak].fitted:
-            continue
-        matched = spectrum.peaks[peak].matched_with
-        if matched == []:
-            continue
-
-        for m in matched:
-            group_key = m.set
-            if group_key not in grouped_peaks:
-                grouped_peaks[group_key] = []
-            base = (
-                -spectrum.peaks[peak].regression_fct[1]
-                / spectrum.peaks[peak].regression_fct[0]
-            )
-            grouped_peaks[group_key].append(
-                {
-                    "peak": peak,
-                    "x0": spectrum.peaks[peak].x0_refined,
-                    "integral": spectrum.peaks[peak].integral,
-                    "se_integral": spectrum.peaks[peak].se_integral,
-                    "matched_with": m,
-                    "base": base,
-                }
-            )
-
-    for group, peaks in grouped_peaks.items():
-        print(f"Mass group {group}: M: {peaks[0]['matched_with'].mw:.2f}")
-        ordered_peaks = sorted(
-            peaks, key=lambda x: x["matched_with"].charge, reverse=True
-        )
+    for group, (mw, rows) in core_matching.matched_peaks_report(spectrum).items():
+        print(f"Mass group {group}: M: {mw:.2f}")
         print("Peak:\t\tz:\t\tM/Z:\t\tx0:\t\tBase:\t\tIntegral:\t\tIntegralError")
-        for p in ordered_peaks:
+        for r in rows:
             print(
-                f"{p['peak']}\t\t{p['matched_with'].charge}\t\t{p['matched_with'].mw/p['matched_with'].charge:.2f}\t\t{p['x0']:.2f}\t\t{p['base']:.2f}\t\t{p['integral']:.2f}\t\t{p['se_integral']:.2f}"
+                f"{r.peak}\t\t{r.charge}\t\t{r.mz:.2f}\t\t{r.x0:.2f}\t\t{r.base:.2f}\t\t{r.integral:.2f}\t\t{r.se_integral:.2f}"
             )
 
 

@@ -29,7 +29,6 @@ MsMBG-Fit is a Python application designed for analyzing mass spectrometry data 
     -   dearpygui
     -   numpy
     -   scipy
-    -   scikit-learn
     -   pandas (for data handling)
     -   pybaselines (for baseline correction)
     -   whittaker_eilers (data smoother)
@@ -185,6 +184,9 @@ uv run python main.py
 5. **Save Results**
 
     - Click "Save processed data" to export your analysis
+    - Sessions are saved as `.msmbg` files (a zip of `session.json` and the
+      original data). Give the file a `.pkl` name to save in the previous format.
+      Sessions saved as `.pkl` by earlier versions still open.
 
 ## Data Format
 
@@ -206,28 +208,34 @@ Example data files are provided:
 ```
 MsMBG-Fit/
 ├── main.py                          # Application entry point
-├── modules/
-│   ├── data_structures.py           # Core data structures
-│   ├── finding.py                   # Peak finding algorithms
+├── msmbg_core/                      # Numerical code, independent of the GUI
+│   ├── data_structures.py           # Spectrum, peaks, fit summary
+│   ├── math.py                      # Peak functions and statistics helpers
+│   ├── settings.py                  # Analysis settings
+│   ├── session.py                   # One analysis session
+│   └── fitting/
+│       ├── refiner.py               # Parameter refinement
+│       └── peak_starting_points.py  # Peak base regression
+├── modules/                         # DearPyGUI application
+│   ├── finding.py                   # Peak finding
 │   ├── finding_dpg.py               # Peak finding GUI
 │   ├── matching.py                  # Peak matching logic
 │   ├── matching_dpg.py              # Peak matching GUI
-│   ├── dpg_draw.py                  # Drawing utilities
 │   ├── dpg_style.py                 # GUI styling
-│   ├── intialise.py                 # Initialization routines
-│   ├── read_excel.py                # Data import
+│   ├── intialise.py                 # File loading and window initialisation
 │   ├── rendercallback.py            # Rendering callbacks
-│   ├── math.py                      # Mathematical functions
 │   ├── utils.py                     # Utility functions
 │   ├── var.py                       # Global variables
 │   └── fitting/
 │       ├── MBGfit.py                # Main fitting algorithm
-│       ├── fitting_quality.py       # Quality metrics calculation
-│       ├── peak_starting_points.py  # Initial parameter estimation
-│       ├── refiner.py               # Parameter refinement
-│       ├── draw_MBG.py              # Fit visualization
+│       ├── fitting_quality.py       # Quality metrics and error analysis
+│       ├── dpg_callbacks.py         # Fitting GUI callbacks
 │       └── dpg_fitting.py           # Fitting GUI
+├── tests/                           # Golden and unit tests
+└── docs/WEB_PORT_ROADMAP.md         # Plan of the web version
 ```
+
+The numerical code is being moved from `modules/` to `msmbg_core/` (see the roadmap). Files such as `modules/math.py` and `modules/data_structures.py` now only re-export the moved code.
 
 ## Algorithm Details
 
@@ -267,6 +275,14 @@ where:
 -   **Random Start Analysis**: Multiple fits with perturbed initial conditions
 -   **Standard Error Calculation**: Robust uncertainty quantification
 
+## Tests
+
+```shell
+uv run pytest
+```
+
+The tests replay complete analyses (pre-processing, peak detection, fit, error analysis, matching) without opening a window and compare the results with reference files in `tests/golden/`. A failure means the numerical results changed. After an intended change of the algorithm, review the differences and record new references with `uv run pytest --update-golden`.
+
 ## Contributing
 
 Contributions are welcome! Please feel free to submit issues or pull requests.
@@ -281,7 +297,6 @@ Built with:
 
 -   [DearPyGUI](https://github.com/hoffstadt/DearPyGui) for the GUI framework
 -   NumPy and SciPy for numerical computations
--   scikit-learn for statistical utilities
 
 ## Contact
 

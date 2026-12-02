@@ -1,8 +1,8 @@
 import numpy as np
 import dearpygui.dearpygui as dpg
-from sklearn import base
 from modules.fitting.MBGfit import MBG_fit, run_advanced_statistical_analysis
 from modules.fitting.draw_MBG import show_MBG
+from msmbg_core.fitting.mbg_fit import update_peak_integrals
 from modules.matching import redraw_blocks
 from modules.dpg_style import peak_label_color, peak_label_theme
 from modules.rendercallback import RenderCallback
@@ -241,13 +241,10 @@ def draw_initial_peaks_callback(sender, app_data, user_data: RenderCallback):
 def run_fitting_callback(sender, app_data, user_data: RenderCallback):
     render_callback = user_data
     dpg.show_item("Fitting_indicator")
-    k = dpg.get_value("fitting_iterations")
-    theta_threshold = dpg.get_value("theta_threshold_selector")  # in error bars
     dpg.hide_item("start_fitting_button")
     dpg.hide_item("fit_options_button")
     show_stop_button()
     dpg.hide_item("advanced_statistical_analysis_button")
-    use_gaussian = dpg.get_value("use_gaussian")
 
     if dpg.get_value("show_residual_checkbox"):
         dpg.show_item("residual")
@@ -259,12 +256,11 @@ def run_fitting_callback(sender, app_data, user_data: RenderCallback):
         dpg.delete_item("fitting_residual_plot1")
         dpg.set_item_label("fitting_residual_plot1_button", "Show Fitting Residual")
 
-    use_filtered = dpg.get_value("use_filtered")
     user_data.stop_fitting = False
     render_callback.fit_summary = None
     reset_stop_reason()
     draw_fitted_peaks(delete=True)
-    MBG_fit(render_callback, k, theta_threshold, use_filtered, use_gaussian)
+    MBG_fit(render_callback)
     show_stop_reason(render_callback.fit_summary)
     if render_callback.fit_summary is not None:
         laplace_covariance_analysis()  # fast, keeps the Laplace columns up to date
@@ -289,7 +285,6 @@ def draw_base_projection():
     for peak in spectrum.peaks:
         if not spectrum.peaks[peak].fitted:
             continue
-        spectrum.peaks[peak].matched_with = []  # Reset matched_with for all peaks
 
         regression_0 = (
             -spectrum.peaks[peak].regression_fct[1]
@@ -580,12 +575,7 @@ def update_peak_table(spectrum: MSData):
     fitted_peaks = [peak for peak in spectrum.peaks if spectrum.peaks[peak].fitted]
     fitted_peaks.sort(key=lambda peak: spectrum.peaks[peak].x0_refined)
 
-    for peak in fitted_peaks:
-        p = spectrum.peaks[peak]
-        if spectrum.peak_model == "lorentzian":
-            p.integral = bi_Lorentzian_integral(p.A_refined, p.sigma_L, p.sigma_R)
-        else:
-            p.integral = bi_gaussian_integral(p.A_refined, p.sigma_L, p.sigma_R)
+    update_peak_integrals(spectrum)
     total_integral = sum(spectrum.peaks[peak].integral for peak in fitted_peaks)
 
     for peak in fitted_peaks:

@@ -1,12 +1,41 @@
-# Ignore Python cache files
+# Python
 __pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
 
-# Ignore Visual Studio Code settings
-.vscode/
+# Packaging and build output
 dist/
 build/
 main.spec
+
+# User data (the example sessions in the repository are tracked explicitly)
 *.pkl
 *.xls
 *.xlsx
+*.msmbg
+
+# Editors, tools and OS files
+.vscode/
+.idea/
 .claude/
+.DS_Store
+Thumbs.db
+
+# Web port: JavaScript dependencies, build output and test reports
+node_modules/
+web/public/pyodide/
+playwright-report/
+test-results/
+
+# Pyodide spike (Phase 0b): only the report, its summary tables and the
+# WebAssembly wheel of whittaker-eilers are tracked. The scripts, the patched copy
+# of the application and the raw results were throwaway work
+spikes/pyodide/*
+!spikes/pyodide/REPORT.md
+!spikes/pyodide/results/
+spikes/pyodide/results/*
+!spikes/pyodide/results/tables.md
+!spikes/pyodide/results/estimates.md
+!spikes/pyodide/wheels/

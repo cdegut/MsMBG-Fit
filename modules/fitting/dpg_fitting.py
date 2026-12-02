@@ -1,5 +1,5 @@
 import dearpygui.dearpygui as dpg
-from modules.fitting.MBGfit import BOOTSTRAP_SAMPLES, RESTART_SAMPLES
+from msmbg_core.fitting.error_analysis import BOOTSTRAP_SAMPLES, RESTART_SAMPLES
 from modules.fitting.dpg_callbacks import *
 
 

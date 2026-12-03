@@ -24,7 +24,7 @@ jobs:
         run: MSMBG_GOLDEN_STRICT=0 xvfb-run -a uv run pytest -q
 
   web:
-    name: Browser engine (Pyodide)
+    name: Web application (Pyodide, browser)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -48,7 +48,9 @@ jobs:
         run: npm run build
       - name: Golden scenarios inside Pyodide
         run: npm run test:engine
-      - name: Workflow in a browser
+      - name: Engine client in a browser (workers, pool)
         run: |
           npx playwright-core install --with-deps chromium
           npm run test:browser
+      - name: README workflow with the widgets of the page
+        run: npm run test:ui

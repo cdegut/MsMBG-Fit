@@ -169,5 +169,61 @@ def test_excel_import_with_sheet_selection():
         engine.load_table(book.getvalue(), "book.xlsx", "notes")
     engine.load_table(book.getvalue(), "book.xlsx", "spectrum")
     assert engine.state()["original_points"] == len(table.dropna())
+    assert engine.state()["file_name"] == "book.xlsx [spectrum]"
     with pytest.raises(EngineError, match="cannot be read"):
         engine.excel_sheets(b"not a workbook")
+
+
+def test_fit_view_and_peak_shapes(web_result):
+    engine = web_result("exemple1_region")["engine"]
+    view = engine.fit_view()
+    fitted = [p for p in engine.peaks() if p["fitted"]]
+    assert [row["id"] for row in view["rows"]] == [p["id"] for p in sorted(fitted, key=lambda p: p["x0_refined"])]
+    assert abs(sum(row["share"] for row in view["rows"]) - 100) < 1e-9
+    assert view["residual"]["max_pct"] > 0 and view["analysis_status"] == "laplace"
+    shapes = engine.peak_shapes(4, 50)
+    assert shapes["x"].size == shapes["ids"].size * 50 == shapes["y"].size
+    by_id = {p["id"]: p for p in fitted}
+    first = by_id[int(shapes["ids"][0])]
+    assert np.isclose(shapes["y"][:50].max(), first["A_refined"], rtol=0.02)
+
+
+def test_bridge_reports_repeated_mz_as_a_refusal():
+    """Data the smoother refuses give a message for the user, not a traceback."""
+    from msmbg_web import bridge
+
+    engine = Engine()
+    rows = ["100.0,1", "100.1,5", "100.1,9", "100.2,4", "100.3,1", "100.4,2", "100.5,1"]
+    bridge.call(engine, "load_table", ["\n".join(rows).encode(), "repeated.csv"])
+    kind, message = bridge.call(engine, "curves", [["smoothed"]])
+    assert kind == "error"
+    assert "not strictly increasing" in message
+
+
+def test_what_the_interface_reports():
+    """Values the tabs show in messages and during a fit."""
+    engine = Engine()
+    engine.seed(1)
+    engine.load_table((REPO / "synthetic_multi_bi_gaussian.csv").read_bytes(), "multi.csv")
+    engine.set_finding({"detection_threshold": 1, "detection_width": 2, "detection_distance": 2})
+
+    estimate = engine.estimate_detection_width()
+    assert estimate is None or (estimate["width"] >= 1 and estimate["spikes"] >= 1)
+
+    engine.detect_peaks()
+    assert len(engine.peaks()) > 1
+
+    engine.set_fit({"max_iterations": 60})
+    engine.fit_start()
+    engine.fit_step(budget_ms=1)
+    live = engine.fit_live()
+    assert live["model"].shape == live["x"].shape
+    assert live["residual"].shape == live["data_x"].shape and live["residual"].size > 0
+    while not engine.fit_step(budget_ms=50)["done"]:
+        pass
+
+
+def test_empty_session_is_refused():
+    data = Engine().save_session()
+    with pytest.raises(EngineError, match="no spectrum data"):
+        Engine().load_session(data, "empty.msmbg")

@@ -8,63 +8,16 @@
 // not: refits draw random numbers in their own workers, so only the size of the
 // errors is checked.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { chromium, firefox } from "playwright-core";
-import { preview } from "vite";
-import { REPO, WEB } from "./boot_node.mjs";
-
-const RTOL = Number(process.env.MSMBG_GOLDEN_RTOL ?? 1e-6);
-const ATOL = 1e-9;
-const browserName = process.env.BROWSER ?? "chromium";
-// Chromium: the system browser unless BROWSER_PATH says otherwise. Firefox: the
-// build Playwright installs (`npx playwright-core install firefox`), since it
-// cannot drive a stock Firefox.
-const executablePath =
-  process.env.BROWSER_PATH ?? (browserName === "chromium" && existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined);
-
-const SCENARIOS = JSON.parse(
-  execFileSync("python3", ["-c", "import json, scenarios; print(json.dumps(scenarios.SCENARIOS))"], {
-    cwd: path.join(REPO, "tests"),
-    encoding: "utf8",
-  }),
-);
-const golden = (name) =>
-  JSON.parse(readFileSync(path.join(REPO, "tests", "golden", `${name}.json`), "utf8").replace(/\bNaN\b/g, '"NaN"'), (_k, v) =>
-    v === "NaN" ? NaN : v,
-  );
-
-/** Port of tests/compare.py: human-readable differences between two JSON values. */
-function differences(actual, expected, where = "", out = []) {
-  if (typeof expected === "number" && typeof actual === "number") {
-    const same =
-      (Number.isNaN(expected) && Number.isNaN(actual)) ||
-      Math.abs(actual - expected) <= Math.max(RTOL * Math.max(Math.abs(actual), Math.abs(expected)), ATOL);
-    if (!same) out.push(`${where}: ${actual} != ${expected}`);
-  } else if (Array.isArray(expected) && Array.isArray(actual)) {
-    if (expected.length !== actual.length) out.push(`${where}: length ${actual.length} != ${expected.length}`);
-    else expected.forEach((value, i) => differences(actual[i], value, `${where}[${i}]`, out));
-  } else if (expected && actual && typeof expected === "object" && typeof actual === "object") {
-    for (const key of new Set([...Object.keys(expected), ...Object.keys(actual)])) {
-      if (!(key in actual)) out.push(`${where}.${key}: missing`);
-      else if (!(key in expected)) out.push(`${where}.${key}: not in the golden file`);
-      else differences(actual[key], expected[key], `${where}.${key}`, out);
-    }
-  } else if (actual !== expected) out.push(`${where}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`);
-  return out;
-}
+import { REPO } from "./boot_node.mjs";
+import { SCENARIOS, browserName, differences, golden, openPage } from "./browser_common.mjs";
 
 let server, browser, page;
 
 before(async () => {
-  assert.ok(existsSync(path.join(WEB, "dist", "index.html")), "run `npm run build` first");
-  server = await preview({ root: WEB, preview: { port: 0, host: "127.0.0.1", strictPort: false }, logLevel: "silent" });
-  browser = await { chromium, firefox }[browserName].launch({ executablePath, headless: true });
-  page = await browser.newPage();
-  page.on("pageerror", (error) => console.error("page error:", error.message));
-  await page.goto(server.resolvedUrls.local[0]);
+  ({ server, browser, page } = await openPage());
   const ready = await page.evaluate(() => window.msmbg.ready);
   console.log(`engine ready in ${browserName}: ${ready.bootMs} ms, Pyodide ${ready.pyodide}`);
 });
@@ -262,7 +215,8 @@ test("a running fit and a running analysis can be stopped", async () => {
     await engine.stopFit();
     const fit = await running;
     const state = await engine.state();
-    const analysis = engine.runErrorAnalysis({ bootstrap: 64, restarts: 0, workers: 2, onProgress: () => (reports += 1) });
+    // No number of resamples: the default of the engine (a null argument in Python)
+    const analysis = engine.runErrorAnalysis({ restarts: 0, workers: 2, onProgress: () => (reports += 1) });
     while (reports < 3) await new Promise((resolve) => setTimeout(resolve, 50));
     const stopAt = performance.now();
     engine.stopAnalysis();

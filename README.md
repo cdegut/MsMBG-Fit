@@ -302,12 +302,38 @@ Built with:
 
 For questions or support, please open an issue on the GitHub repository.
 
-## Web version (in progress)
+## Web version
 
-The `web/` folder holds a version that runs entirely in the browser: the Python
-core (`msmbg_core`) runs in WebAssembly with [Pyodide](https://pyodide.org), in Web
-Workers, and nothing is sent to a server. The plan and its progress are in
-`docs/WEB_PORT_ROADMAP.md`.
+MsMBG-Fit also runs in a web browser, with the same three steps (Peak Finding,
+Fitting and deconvolution, Matching) and the same numerical code as the desktop
+application: the Python core (`msmbg_core`) runs in WebAssembly with
+[Pyodide](https://pyodide.org), in Web Workers of the page.
+
+- **Your data stay in your browser.** The site is a set of static files: nothing
+  is uploaded, there is no server and no account. Spectra are read from the files
+  you choose, and sessions are saved as `.msmbg` files on your computer. `.pkl`
+  sessions of the desktop application can be opened.
+- **Browsers.** Tested with Chromium (Chrome, Edge) and Firefox on a desktop
+  computer. Safari has not been tested. The page needs a wide screen.
+- **First visit.** About 40 MB are downloaded (Python and the numerical
+  libraries), then kept by the browser. The application starts in about 6 seconds
+  afterwards.
+- **Error analysis.** The bootstrap and random-restart refits (512 + 16 by
+  default) run on a pool of workers: one per logical core but one, up to 8. Each
+  worker needs about 200 MB of memory; the pool size can be lowered next to the
+  button, and workers that cannot start for lack of memory are left out. A refit
+  takes about as long as the fit itself, so the analysis takes roughly 528 times
+  the duration of the fit, divided by the number of workers: about 20 seconds for
+  the small synthetic example on 8 workers, and from minutes to an hour or so
+  when the fit of a real spectrum takes seconds to a minute. Half as many cores
+  take twice as long. It can be stopped at any time: the previous errors are kept.
+- **Same results.** The web and desktop versions give the same numbers to about
+  six significant digits (different floating-point builds of the same libraries).
+
+Limits compared with the desktop application are listed in
+`docs/WEB_PORT_ROADMAP.md` (hand-off notes of Phases 4 and 5).
+
+### Building and testing
 
 ```shell
 cd web
@@ -315,9 +341,23 @@ npm install
 npm run build:engine   # Pyodide, the numerical wheels and the core, into web/public/
 npm run dev            # development server
 npm run build          # static site in web/dist/
-npm test               # golden scenarios inside Pyodide, then the workflow in a browser
+npm test               # all three suites below
+npm run test:engine    # golden scenarios inside Pyodide (Node)
+npm run test:browser   # the engine and its worker pool in a browser
+npm run test:ui        # the README workflow done with the widgets of the page
 ```
 
-`npm run test:browser` uses the system Chromium; `BROWSER=firefox` uses the Firefox
+After a change in `msmbg_core` or `msmbg_web`, run `npm run build:engine` again:
+the page loads the engine from `web/public/engine/engine.zip`, not from the
+sources.
+
+The browser tests use the system Chromium; `BROWSER=firefox` uses the Firefox
 build of Playwright (`npx playwright-core install firefox`).
 
+### Publishing
+
+`web/dist/` is a static site that works from any folder of any web server (all
+its links are relative). `.github/workflows/deploy.yml` builds, tests and
+publishes it to GitHub Pages on every push to `main` that touches the web
+application or the core. It needs one setting, once: in the repository, Settings,
+Pages, set "Source" to "GitHub Actions".

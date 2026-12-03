@@ -25,14 +25,31 @@ try:  # only inside Pyodide
 except ImportError:  # ordinary Python: arguments are already Python values
     JsProxy = None
 
+try:  # the value Pyodide gives for a JavaScript null (undefined is None)
+    from pyodide.ffi import jsnull
+except ImportError:
+    jsnull = None
+
+
+def _without_jsnull(value: Any) -> Any:
+    if jsnull is not None and value is jsnull:
+        return None
+    if isinstance(value, dict):
+        return {k: _without_jsnull(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_jsnull(v) for v in value]
+    return value
+
 
 def to_python(value: Any) -> Any:
-    """A JavaScript argument as a Python value: typed arrays become bytes."""
+    """A JavaScript argument as a Python value: typed arrays become bytes, null is None."""
+    if jsnull is not None and value is jsnull:
+        return None
     if JsProxy is None or not isinstance(value, JsProxy):
-        return value  # numbers, strings, booleans and null are converted by Pyodide
+        return value  # numbers, strings and booleans are converted by Pyodide
     if hasattr(value, "to_bytes"):  # ArrayBuffer or typed array
         return value.to_bytes()
-    return value.to_py()  # object or array
+    return _without_jsnull(value.to_py())  # object or array
 
 
 def is_binary(result: Any) -> bool:
@@ -43,6 +60,19 @@ def is_binary(result: Any) -> bool:
     if isinstance(result, dict):
         return bool(result) and all(isinstance(v, np.ndarray) for v in result.values())
     return False
+
+
+def _known_failure(error: Exception) -> Any:
+    """A message for the user when a library refuses the data, None for a bug."""
+    # Raised by the smoother (whittaker_eilers); recognised by name, so that the
+    # bridge does not import the library
+    if type(error).__name__ == "NotMonotonicallyIncreasing":
+        return (
+            "The m/z values of these data are not strictly increasing (repeated or "
+            "unsorted values), so they cannot be smoothed. Sort the file by m/z and "
+            "remove the repeated m/z values, then open it again."
+        )
+    return None
 
 
 def call(target: Any, method: str, arguments: Any) -> Tuple[str, Any]:
@@ -56,6 +86,11 @@ def call(target: Any, method: str, arguments: Any) -> Tuple[str, Any]:
         result = getattr(target, method)(*[to_python(a) for a in arguments])
     except EngineError as error:
         return "error", str(error)
+    except Exception as error:
+        message = _known_failure(error)
+        if message is None:
+            raise
+        return "error", message
     if is_binary(result):
         return "binary", result
     return "json", json.dumps(to_json(result), allow_nan=False)

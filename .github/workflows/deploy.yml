@@ -38,8 +38,12 @@ jobs:
       - run: npm ci
       - run: npm run build:engine
       - run: npm run build
-      - name: The engine must work before it is published
-        run: npm run test:engine
+      - name: The application must work before it is published
+        run: |
+          npm run test:engine
+          npx playwright-core install --with-deps chromium
+          npm run test:browser
+          npm run test:ui
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

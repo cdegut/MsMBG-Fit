@@ -511,12 +511,12 @@ it as the checklist for 1a to 1e.
 - [x] Phase 1e: matching
 - [x] Phase 1f: session files
 - [x] Phase 2: browser engine
-- [ ] Phase 3: frontend foundation
-- [ ] Phase 4a: Peak Finding tab
-- [ ] Phase 4b: Fitting tab
-- [ ] Phase 4c: Matching tab
-- [ ] Phase 5: parity and end-to-end tests
-- [ ] Phase 6: static deployment
+- [x] Phase 3: frontend foundation
+- [x] Phase 4a: Peak Finding tab
+- [x] Phase 4b: Fitting tab
+- [x] Phase 4c: Matching tab
+- [ ] Phase 5: parity and end-to-end tests (tests, parity list and performance pass done in Chromium and Firefox; Safari and the maintainer sign-off remain)
+- [ ] Phase 6: static deployment (workflow and documentation ready; the first publication happens when the branch reaches `main` and Pages is set to "GitHub Actions")
 
 ### Hand-off notes
 
@@ -935,4 +935,174 @@ Changes outside the web folder:
 - `openpyxl` is now a dependency of the desktop application. It was missing:
   opening an `.xlsx` file could not work without it.
 - The WebAssembly wheel of `whittaker-eilers` moved to `web/vendor/`.
+
+#### 2026-12-03, Phases 3 and 4: frontend and tabs
+
+Done:
+
+- `web/src/`: React 19, TypeScript, Vite, a Zustand store (`state/store.ts`) and
+  uPlot. `App.tsx` is the shell: loading screen, the four tabs, header with the
+  dataset name, job bar with Stop, message panel, error banner.
+- `plot/SpectrumPlot.tsx`: one uPlot wrapper for the three plots. Lines are typed
+  arrays straight from the engine. Overlays are drawn in data coordinates on the
+  canvas: vertical and horizontal lines, bands (matching blocks, peak width
+  markers), shapes (fitted peaks with shading, the live model), labels. Lines
+  that can be dragged are DOM elements over the plot. Drag selects an x range,
+  the wheel zooms around the cursor, shift and wheel pans, double-click resets.
+- `tabs/`: Home (open data with sheet picker, open and save session), Peak
+  Finding, Fitting and deconvolution, Matching. Labels, defaults, ranges and
+  tooltip texts come from the `*_dpg.py` files.
+- `msmbg_core/report.py`: what the fit table shows beyond the peak parameters
+  (flags, residual metrics, error analysis status, start of a peak, shares, the
+  curve of each peak). `peak_flags` and `residual_metrics` moved there from
+  `modules/fitting/dpg_callbacks.py`, which now imports them. The engine exposes
+  them as `fit_view` and `peak_shapes`.
+- The state flows one way: an engine call returns the resources that changed and
+  a revision; `applyChange` reloads the state, and the peaks and matching view
+  when they changed; `useCurves` reloads curves when their resources changed.
+  Setting changes that arrive faster than the engine applies them (a slider being
+  dragged) are merged into the next call (`merged`), never dropped.
+
+For the next agent:
+
+- **The page loads the engine from `web/public/engine/engine.zip`.** After a
+  change in `msmbg_core` or `msmbg_web`, run `npm run build:engine`, or the page
+  runs the old code. This cost an afternoon ("no such engine method").
+- `window.msmbg` is the engine client: the browser tests use it. Changes made
+  through it are not seen by the store until the next call made by the page.
+- A JavaScript `null` argument reaches Python as `pyodide.ffi.jsnull`, not
+  `None`: `msmbg_web.bridge.to_python` converts it.
+- `Math.pow(10, slider)` is not the same number in every JavaScript engine and in
+  Python (a few units in the last place), and the smoother amplifies it: 3e-8 on
+  the detected peaks of `ExempleData1.csv`, 3e-6 after the fit. The tests that go
+  through the widgets compare with 2e-5 (`UI_RTOL` in `web/tests/ui.test.mjs`).
+- Tick boxes and sliders show their new value at once and the engine follows.
+  Number fields commit on Enter or when left, as the desktop inputs do.
+- No linter is set up (item 1 of Phase 3): `tsc` in strict mode, run by
+  `npm run build`, is the only static check.
+
+#### 2026-12-03, Phase 5: parity and end-to-end tests
+
+Done:
+
+- `web/tests/ui.test.mjs` (`npm run test:ui`), in Chromium and Firefox:
+  1. The README workflow on `ExempleData1.csv` done with the widgets: open the
+     file, clip, baseline, smoothing, detection, a user peak, fit, the three
+     matching settings, two series, comparison, refine, save the session, reload
+     the page, open the saved file. Peaks, fit table and matching texts are
+     compared with `tests/golden/exemple1_region.json`. One setting does not go
+     through a widget: the cap of 40 iterations of that scenario, below the
+     minimum of the field (50, as in the desktop application).
+  2. The same on the synthetic spectrum (`synthetic_multi`), then the error
+     analysis started with its button and stopped with the Stop button.
+  3. A 450,000-point spectrum (`ExempleData2.csv`): drawn, zoomed with the wheel,
+     a user peak dragged before and after zooming. This test found a zoom bug
+     (the wheel over a line that can be dragged zoomed around the wrong point).
+- Continuous integration runs the three web suites in Chromium.
+- An independent read of the desktop and web sources, control by control, gave
+  the parity list below.
+
+Measured (16-thread desktop, local server):
+
+| | Chromium | Firefox |
+| --- | --- | --- |
+| Engine start | about 6 s | about 7 s |
+| 450,000 points: open and draw | 2.3 s | 2.3 s |
+| 450,000 points: one zoom step | within two frames | within two frames |
+| 450,000 points: baseline on, then window change | 2.9 s, 0.85 s | 3.0 s, 0.9 s |
+| 450,000 points: smoothing change with the smoothed curve | 0.3 s | 0.4 s |
+| Complete error analysis of `synthetic_multi` (512 + 16), 8 workers | 20 to 30 s | not measured |
+
+Defects of the browser engine found by these tests, and fixed:
+
+- **Workers starting together.** Several workers downloading the same files at
+  once make browsers fail: Chromium cut `pyodide.asm.wasm` while it compiled
+  (Pyodide then never starts and reports nothing) and failed to write SciPy to
+  its cache; Firefox ran out of memory loading SciPy in 8 workers. Seen after a
+  page reload, and with the cache headers GitHub Pages sends. Now: workers load
+  Python one after the other (Web Locks, `boot.ts`); the analysis starts with
+  the first worker ready and the others join (`pool.ts`); a worker that cannot
+  start is left out with a message; a pool worker that has not started after
+  120 s is given up.
+- The analysis started from the page, without a number of refits, failed (the
+  `null` argument above).
+- Data the smoother refuses (repeated m/z values, as in `ExempleData2.csv`) gave
+  a Python traceback: the bridge now answers with a sentence.
+
+Parity with the desktop application. Carried over after the comparison: the
+width estimate also sets the minimal distance; a new user peak appears at the
+centre of the view; the residual is shown by default and during the fit; good
+peaks are green in the table and on the plots; "Detected N peaks" and the
+converged and rejected counts of the analysis are reported; an empty session is
+refused; the sheet name is part of the dataset name; "Hide lines" keeps the peak
+labels.
+
+Differences that remain, for the maintainer:
+
+- Plots zoom and pan along x only; y follows the data shown. No box zoom.
+  "Zoom to peak" sets x only.
+- A user peak moves when its line is dropped, not while it is dragged. Its x0 can
+  also be typed.
+- Sliders have no typed entry (ctrl and click in the desktop application), apart
+  from the fields that already are number inputs.
+- The messages are in a panel folded at the bottom (the last one always shows);
+  the desktop box is always open. After a fit, the complete final text is there,
+  the short one is next to the button.
+- No preview of the resampled noise during the error analysis.
+- "Use Lorentzian Peak Model" takes effect at the next fit, not on the peaks
+  already drawn.
+- "Show matched peaks" stays on when a setting changes (the desktop application
+  switches it off at each redraw). The 2nd derivative can be shown without the
+  smoothed data. The baseline is drawn only when the correction is on.
+- Colours: light theme, data in blue, width markers in amber.
+- Tooltips are browser tooltips: they appear after the browser delay.
+- The number of detected peaks in the message is the number kept in the table.
+  The desktop message counts the candidates before filtering.
+
+Not done:
+
+- Safari. Nothing was run on it; Web Locks and module workers need Safari 15.4.
+- Memory was not measured. The pool is capped at 8 workers and falls back to
+  fewer when workers cannot start.
+- Maintainer sign-off (item 4). The desktop application is untouched in its
+  behaviour and has not been launched on a screen during this work: the tests
+  drive it without a viewport.
+
+Behaviour of the desktop application found on the way, carried over as is and
+**not fixed**, for the maintainer:
+
+- The first row of a data file is always taken as its header: a file without a
+  header loses its first point (`pd.read_csv` default).
+- `ExempleData2.csv` cannot be smoothed (833 repeated m/z values): the desktop
+  application raises in the smoother, the web application says why.
+- The smoothing result is sensitive to the last digits of the window (see the
+  Phase 3 note): results are reproducible to about 1e-6 across platforms, not
+  better.
+
+#### 2026-12-03, Phase 6: static deployment
+
+Done:
+
+- `.github/workflows/deploy.yml`: on a push to `main` that touches the web
+  application or the core (or by hand), builds the engine and the site, runs the
+  three web suites, and publishes `web/dist` to GitHub Pages.
+- The site uses relative links only (`base: "./"`). Checked by serving
+  `web/dist` under a `/MsMBG-Fit/` prefix with the cache headers of GitHub Pages
+  and running a fit and a pooled analysis there.
+- README: what the web version is, that data stay in the browser, browsers,
+  first download, duration of the error analysis by number of workers, how to
+  build, test and publish.
+
+To publish, the maintainer has to: merge to `main`, and set Settings, Pages,
+Source to "GitHub Actions" once.
+
+Not done:
+
+- Long-lived caching and versioned file names (item 2). GitHub Pages sets its
+  own cache headers (10 minutes, then a revalidation that downloads nothing when
+  the file is unchanged), so versioned names would bring nothing there. The
+  engine archive is already requested with its hash. On another host, serve
+  `pyodide/` with a long `max-age`: its content changes only with the Pyodide
+  version in `web/scripts/build_engine.py`.
+- Service worker for offline use (optional in the plan).
 

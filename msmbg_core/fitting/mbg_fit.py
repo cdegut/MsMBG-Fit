@@ -73,6 +73,8 @@ class FitRun:
         # Data the fit works on (smoothed when settings.use_filtered)
         self.data_x: Optional[np.ndarray] = None
         self.data_y: Optional[np.ndarray] = None
+        # Model on data_x at the iteration the fit is suspended at (see model_on_data)
+        self._model: Optional[np.ndarray] = None
 
     def __iter__(self) -> Iterator[FitProgress]:
         return fit_steps(self)
@@ -81,9 +83,18 @@ class FitRun:
     def summary(self) -> Optional[FitSummary]:
         return self.spectrum.fit_summary
 
+    def model_on_data(self) -> np.ndarray:
+        """
+        The current model on data_x. While the fit is suspended at an iteration it
+        is the model computed for the metrics of that iteration, not a new evaluation.
+        """
+        if self._model is not None:
+            return self._model
+        return self.spectrum.calculate_mbg(self.data_x, fitting=True)
+
     def residual(self) -> np.ndarray:
         """Fitted data minus the current model, on data_x."""
-        return self.data_y - self.spectrum.calculate_mbg(self.data_x, fitting=True)
+        return self.data_y - self.model_on_data()
 
     def model_curve(self) -> tuple[np.ndarray, np.ndarray]:
         """The current model over the working range, for display."""
@@ -243,8 +254,6 @@ def refine_peak_parameters(run: "FitRun", working_peak_list) -> Iterator[FitProg
     data_x = spectrum.working_data[:, 0]
     data_y = spectrum.baseline_corrected[:, 1]
 
-    # Store quality metrics history
-    quality_history = []
     iterations_list = [i for i in range(len(working_peak_list))]
     start = time.time()
 
@@ -302,7 +311,6 @@ def refine_peak_parameters(run: "FitRun", working_peak_list) -> Iterator[FitProg
             sigma_R_std = quality_metrics.sigma_R_std
 
         widths = (sigma_L_mean, sigma_R_mean, sigma_L_std, sigma_R_std)
-        quality_history.append(quality_metrics)
         # Use weighted RMSE for convergence check
         current_metric = quality_metrics.weighted_rmse
         r_squared = quality_metrics.r_squared
@@ -337,6 +345,7 @@ def refine_peak_parameters(run: "FitRun", working_peak_list) -> Iterator[FitProg
             + f", iteration time: {time.time() - iteration_start:.2f}s"
         )
         # The fit can be displayed, and stopped, here
+        run._model = quality_metrics.model
         yield FitProgress(
             iteration=k,
             weighted_rmse=float(current_metric),
@@ -345,6 +354,7 @@ def refine_peak_parameters(run: "FitRun", working_peak_list) -> Iterator[FitProg
             r2_flat_gain=float(flatness.last_gain),
             text=text,
         )
+        run._model = None  # the peaks change from here on
         if run.stop_requested:
             logger.info("Fitting stopped by user")
             stop_reason = "user"

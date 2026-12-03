@@ -1106,3 +1106,32 @@ Not done:
   version in `web/scripts/build_engine.py`.
 - Service worker for offline use (optional in the plan).
 
+
+#### 2026-12-03, speed of the fit (after Phase 6)
+
+Measured on ExempleData1, clipped region (41,186 points, 9 peaks, 158 iterations).
+All changes keep the results identical to the last bit (same operations on each
+value); the golden files were not re-recorded.
+
+| | native | Pyodide (Node) |
+|---|---|---|
+| before | 4.4 s | not measured |
+| one exponential per point, windows by bisection | 2.2 s | 3.8 s |
+| model evaluated once per refinement step, live display from the metrics | 1.65 s | 2.8 s |
+
+- `multi_bi_gaussian` / `multi_bi_Lorentzian`: all peaks in one table, one branch
+  computed per point (`msmbg_core/math.py`). Above `_TABLE_LIMIT` values the peaks
+  are evaluated one at a time.
+- `refine_iteration`: windows are slices found by bisection when the m/z values are
+  increasing (`increasing`, checked once per fit by the callers), masks otherwise;
+  the model is evaluated once over the range of the windows.
+- `FitRun.model_on_data()`: while the fit is suspended at an iteration, the model
+  computed for the metrics of that iteration. `fit_live` uses it, so the live model
+  is now drawn on the data points (it was on half as many).
+- Removed `quality_history` in the fit loop: never read, and it kept one array of
+  the length of the spectrum per iteration (3.6 MB per iteration on a 450,000-point
+  spectrum).
+- What is left is mostly the exponentials themselves (about 45 % in Pyodide) and
+  one-off costs (three SVD of the Laplace Jacobian, 0.15 s each in Pyodide).
+  Further gains change the numbers slightly (leaving out peaks further than some
+  number of sigmas) or need compiled code; neither is done.

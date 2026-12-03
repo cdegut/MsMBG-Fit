@@ -12,6 +12,7 @@ from typing import Literal, Optional, overload
 import numpy as np
 
 from msmbg_core.data_structures import FitQualityPeakMetrics, MSData
+from msmbg_core.fitting.refiner import is_increasing, window
 from msmbg_core.math import (
     bi_Lorentzian,
     bi_Lorentzian_integral,
@@ -62,6 +63,8 @@ class FitQualityMetricsReduced:
     sigma_R_mean: float = 0.0
     sigma_L_std: float = 0.0
     sigma_R_std: float = 0.0
+    # The model on data_x, as computed for these metrics (for display)
+    model: Optional[np.ndarray] = None
 
 
 @overload
@@ -98,19 +101,21 @@ def calculate_fit_quality_metrics(
     rmse_only=False,
 ):  # -> FitQualityMetricsReduced | dict[str, Any]:
     """Calculate comprehensive fit quality metrics"""
-    residual = data_y - spectrum.calculate_mbg(data_x, fitting=True)
+    model = spectrum.calculate_mbg(data_x, fitting=True)
+    residual = data_y - model
 
     sigma_L_list = []
     sigma_R_list = []
     # 1. Weighted RMSE (higher weight for peak regions)
     if weights is None:
         weights = np.ones_like(data_y)
+        increasing = is_increasing(data_x)
         for peak in working_peak_list:
             x0 = spectrum.peaks[peak].x0_refined
             sigma_L = spectrum.peaks[peak].sigma_L
             sigma_R = spectrum.peaks[peak].sigma_R
             # Create Gaussian weight centered at peak
-            peak_mask = (data_x >= x0 - 3 * sigma_L) & (data_x <= x0 + 3 * sigma_R)
+            peak_mask = window(data_x, x0 - 3 * sigma_L, x0 + 3 * sigma_R, increasing)
             weights[peak_mask] *= 5.0  # 5x weight for peak regions
             sigma_L_list.append(sigma_L)
             sigma_R_list.append(sigma_R)
@@ -128,6 +133,7 @@ def calculate_fit_quality_metrics(
             weighted_rmse=weighted_rmse,
             r_squared=r_squared,
             weights=weights,
+            model=model,
             sigma_L_mean=float(np.mean(sigma_L_list) if sigma_L_list else 0.0),
             sigma_R_mean=float(np.mean(sigma_R_list) if sigma_R_list else 0.0),
             sigma_L_std=float(np.std(sigma_L_list) if sigma_L_list else 0.0),

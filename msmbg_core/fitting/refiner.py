@@ -36,7 +36,7 @@ def is_increasing(data_x) -> bool:
     return bool(data_x.ndim == 1 and np.all(data_x[1:] >= data_x[:-1]))
 
 
-def _window(data_x, low, high, increasing):
+def window(data_x, low, high, increasing):
     """
     The points with low <= x <= high: a slice found by bisection when x is
     increasing, the mask otherwise. The points selected are the same.
@@ -55,7 +55,7 @@ def _apex_direction(spectrum, peak, data_x, data_y, x0, sigma_L, sigma_R, increa
     region (x0 - 3 sigma_L to x0 + 3 sigma_R), the sign of
     sum(residual * d(peak profile)/d(x0)); 0 if undetermined.
     """
-    region = _window(data_x, x0 - 3 * sigma_L, x0 + 3 * sigma_R, increasing)
+    region = window(data_x, x0 - 3 * sigma_L, x0 + 3 * sigma_R, increasing)
     x = data_x[region]
     if len(x) < 3:
         return 0.0
@@ -115,7 +115,7 @@ def _accept_only_improving(spectrum, peak, previous, data_x, data_y, increasing=
     new = (q.A_refined, q.x0_refined, q.sigma_L, q.sigma_R, q.integral)
     low = min(previous[1] - 3 * previous[2], new[1] - 3 * new[2])
     high = max(previous[1] + 3 * previous[3], new[1] + 3 * new[3])
-    region = _window(data_x, low, high, increasing)
+    region = window(data_x, low, high, increasing)
     x, y = data_x[region], data_y[region]
     if len(x) < 3:
         return
@@ -208,12 +208,34 @@ def refine_iteration(
 
     R_val = sigma_R_fit if sigma_R_fit > sampling_rate * 20 else sampling_rate * 5
     L_val = sigma_L_fit if sigma_L_fit > sampling_rate * 20 else sampling_rate * 5
-    mask = _window(data_x, x0_fit - L_val, x0_fit + R_val, increasing)
+
+    # The model does not change until the peak is updated at the end of this
+    # function, and each of its values depends on its own x only. With increasing x
+    # it is therefore evaluated once, over a range holding the windows used below,
+    # and each window reads its part: same values as one evaluation per window.
+    reach_L = 1.1 * max(4 * sigma_L_fit, L_val, sampling_rate * 3)
+    reach_R = 1.1 * max(4 * sigma_R_fit, R_val, sampling_rate * 3)
+    evaluated = [0, 0, None]  # start, stop, model on data_x[start:stop]
+
+    def model_on(part):
+        if not increasing:
+            return spectrum.calculate_mbg(data_x[part], fitting=True)
+        if evaluated[2] is None or part.start < evaluated[0] or part.stop > evaluated[1]:
+            if evaluated[2] is None:
+                wide = window(data_x, x0_fit - reach_L, x0_fit + reach_R, True)
+                start, stop = wide.start, wide.stop
+            else:  # a part outside the expected range: the range is extended
+                start, stop = evaluated[0], evaluated[1]
+            start, stop = min(start, part.start), max(stop, part.stop)
+            evaluated[:] = start, stop, spectrum.calculate_mbg(data_x[start:stop], fitting=True)
+        return evaluated[2][part.start - evaluated[0] : part.stop - evaluated[0]]
+
+    mask = window(data_x, x0_fit - L_val, x0_fit + R_val, increasing)
     data_x_peak = data_x[mask]
     data_y_peak = data_y[mask]
 
     if len(data_x_peak) > 0 and len(data_y_peak) > 0:
-        model_y = spectrum.calculate_mbg(data_x_peak, fitting=True)
+        model_y = model_on(mask)
         residual = data_y_peak - model_y
         # Empirical adjustment: scale integral with local mean residual
         integral_fit += integral_gain * np.mean(residual) * (sigma_L_fit + sigma_R_fit)
@@ -226,8 +248,8 @@ def refine_iteration(
     window_size = max((sigma_L_fit + sigma_R_fit) / 4, sampling_rate * 3)
     window_half = window_size / 2
 
-    L_mask = _window(data_x, x0_fit - window_size, x0_fit - window_half, increasing)
-    R_mask = _window(data_x, x0_fit + window_half, x0_fit + window_size, increasing)
+    L_mask = window(data_x, x0_fit - window_size, x0_fit - window_half, increasing)
+    R_mask = window(data_x, x0_fit + window_half, x0_fit + window_size, increasing)
 
     data_x_L = data_x[L_mask]
     data_y_L = data_y[L_mask]
@@ -236,8 +258,8 @@ def refine_iteration(
 
     # Only adjust if we have enough data points
     if len(data_x_L) >= 3 and len(data_x_R) >= 3:
-        mbg_L = spectrum.calculate_mbg(data_x_L, fitting=True)
-        mbg_R = spectrum.calculate_mbg(data_x_R, fitting=True)
+        mbg_L = model_on(L_mask)
+        mbg_R = model_on(R_mask)
 
         error_l = np.mean((data_y_L - mbg_L))
         error_r = np.mean((data_y_R - mbg_R))
@@ -274,8 +296,8 @@ def refine_iteration(
         min_window = sampling_rate * 3
         L_window = max(sigma_L_fit * iteration, min_window)
         R_window = max(sigma_R_fit * iteration, min_window)
-        L_mask = _window(data_x, x0_fit - L_window, x0_fit - L_window / 2, increasing)
-        R_mask = _window(data_x, x0_fit + R_window / 2, x0_fit + R_window, increasing)
+        L_mask = window(data_x, x0_fit - L_window, x0_fit - L_window / 2, increasing)
+        R_mask = window(data_x, x0_fit + R_window / 2, x0_fit + R_window, increasing)
 
         data_x_L = data_x[L_mask]
         data_y_L = data_y[L_mask]
@@ -286,8 +308,8 @@ def refine_iteration(
         if len(data_x_L) < 3 or len(data_x_R) < 3:
             continue
 
-        mbg_L = spectrum.calculate_mbg(data_x_L, fitting=True)
-        mbg_R = spectrum.calculate_mbg(data_x_R, fitting=True)
+        mbg_L = model_on(L_mask)
+        mbg_R = model_on(R_mask)
 
         error_l = np.mean((data_y_L - mbg_L))
         error_r = np.mean((data_y_R - mbg_R))

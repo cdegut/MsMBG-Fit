@@ -432,17 +432,22 @@ class Engine:
 
     def fit_live(self) -> Dict[str, np.ndarray]:
         """
-        The running fit, for display: its model on half as many points as the data
-        (`x`, `model`), and its residual on the fitted data (`data_x`, `residual`).
+        The running fit, for display: its model and its residual on the fitted data
+        (`x` and `data_x` are both the m/z of these data).
         """
         if self._fit is None:
             raise EngineError("No fit is running")
-        x, y = self._fit.model_curve()
+        run = self._fit
+        if run.data_x is None:  # the fit could not start
+            empty = np.zeros(0)
+            return {"x": empty, "model": empty, "data_x": empty, "residual": empty}
+        model = run.model_on_data()
+        data_x = np.ascontiguousarray(run.data_x, dtype=np.float64)
         return {
-            "x": np.ascontiguousarray(x, dtype=np.float64),
-            "model": np.ascontiguousarray(y, dtype=np.float64),
-            "data_x": np.ascontiguousarray(self._fit.data_x, dtype=np.float64),
-            "residual": np.ascontiguousarray(self._fit.residual(), dtype=np.float64),
+            "x": data_x,
+            "model": np.ascontiguousarray(model, dtype=np.float64),
+            "data_x": data_x,
+            "residual": np.ascontiguousarray(run.data_y - model, dtype=np.float64),
         }
 
     def update_peak_integrals(self) -> dict:

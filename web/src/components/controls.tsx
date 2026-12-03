@@ -1,6 +1,6 @@
 // Small form controls used by all tabs. Number inputs keep what is being typed
 // and commit on Enter or when leaving the field, like the desktop inputs.
-import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 interface NumberProps {
   label?: ReactNode;
@@ -19,6 +19,10 @@ interface NumberProps {
 export function NumberInput({ label, value, onCommit, min, max, step = 1, integer = false, disabled, width = 90, title, testid }: NumberProps) {
   const id = useId();
   const [text, setText] = useState(String(value));
+  // Whether the text is being typed: typed text waits for Enter or for leaving the
+  // field, while the arrows (of the field or of the keyboard) and the wheel apply
+  // at once. Not read from the event's inputType, which Firefox also sets for the arrows.
+  const typing = useRef(false);
   useEffect(() => setText(String(value)), [value]);
   const commit = (raw: string) => {
     // Leaving a field that was not edited changes nothing, even when it shows more
@@ -38,18 +42,26 @@ export function NumberInput({ label, value, onCommit, min, max, step = 1, intege
         type="number"
         data-testid={testid}
         value={text}
-        min={min}
+        // With a step other than 1 the arrows count from `min` (1, 101, 201...):
+        // the lower bound is then only applied when the value is committed
+        min={step === 1 ? min : undefined}
         max={max}
         step={step}
         disabled={disabled}
         style={{ width }}
         onChange={(event) => {
           setText(event.target.value);
-          // The arrows of the field change the value at once
-          if ((event.nativeEvent as InputEvent).inputType === undefined) commit(event.target.value);
+          if (!typing.current) commit(event.target.value);
         }}
-        onBlur={(event) => commit(event.target.value)}
-        onKeyDown={(event) => event.key === "Enter" && commit((event.target as HTMLInputElement).value)}
+        onPointerDown={() => (typing.current = false)}
+        onBlur={(event) => {
+          typing.current = false;
+          commit(event.target.value);
+        }}
+        onKeyDown={(event) => {
+          typing.current = event.key !== "ArrowUp" && event.key !== "ArrowDown";
+          if (event.key === "Enter") commit((event.target as HTMLInputElement).value);
+        }}
       />
       {label !== undefined && <label htmlFor={id}>{label}</label>}
     </span>

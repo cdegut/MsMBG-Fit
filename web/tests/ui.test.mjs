@@ -209,6 +209,11 @@ test("README workflow on a real spectrum, with the widgets (exemple1_region)", a
   await tab("Matching");
   await type(byId("nb-series"), match.nb_series);
   await type(byId("block-width"), match.block_width);
+  // The arrows apply at once, without Enter (Firefox reports them as typed text)
+  await byId("block-width").press("ArrowUp");
+  await settled("matching", { block_width: match.block_width + 1 });
+  await byId("block-width").press("ArrowDown");
+  await settled("matching", { block_width: match.block_width });
   await type(byId("refinement-width"), match.refinement_width);
   await page.getByLabel("Hide bad peaks").setChecked(match.hide_bad_peaks);
   for (const [k, series] of match.series.entries()) {

@@ -2,17 +2,54 @@ import numpy as np
 from scipy.integrate import quad
 
 
+# Above this number of values (peaks x points) the peaks are evaluated one at a
+# time, to bound the memory taken by the intermediate table
+_TABLE_LIMIT = 2_000_000
+
+
+def _peak_table(x, params):
+    """
+    The parameters as an (n_peaks, 4) table and x - x0 as an (n_peaks, n) table, or
+    None when the peaks have to be evaluated one at a time (x not a 1-D array, no
+    peak, table too large).
+    """
+    if not isinstance(x, np.ndarray) or x.ndim != 1 or len(params) < 4:
+        return None
+    table = np.array(params[: 4 * (len(params) // 4)], dtype=float).reshape(-1, 4)
+    if table.shape[0] * x.shape[0] > _TABLE_LIMIT:
+        return None
+    return table, x[None, :] - table[:, 1:2]
+
+
+def _sum_rows(rows, x):
+    # Added one peak after the other, in the order of the peaks: the rounding is
+    # that of the loop over the peaks
+    y = np.zeros_like(x, dtype=float)
+    for row in rows:
+        y += row
+    return y
+
+
 # Define multi-peak bi-Gaussian function
 def multi_bi_gaussian(x, *params):
+    # All peaks at once, one exponential per point: the same operations on each
+    # value as bi_gaussian, so the same result to the last bit
+    table = _peak_table(x, params)
+    if table is not None:
+        p, d = table
+        denominator = np.where(d < 0, 2 * p[:, 2:3] ** 2, 2 * p[:, 3:4] ** 2)
+        np.square(d, out=d)
+        np.negative(d, out=d)
+        np.divide(d, denominator, out=d)
+        np.exp(d, out=d)
+        np.multiply(p[:, 0:1], d, out=d)
+        return _sum_rows(d, x)
+
     n_peaks = len(params) // 4
     y = np.zeros_like(x, dtype=float)
     for i in range(n_peaks):
         A, x0, sigma_L, sigma_R = params[i * 4 : (i + 1) * 4]
-        y += np.where(
-            x < x0,
-            A * np.exp(-((x - x0) ** 2) / (2 * sigma_L**2)),
-            A * np.exp(-((x - x0) ** 2) / (2 * sigma_R**2)),
-        )
+        y += bi_gaussian(x, A, x0, sigma_L, sigma_R)
     return y
 
 
@@ -99,6 +136,17 @@ def multi_bi_Lorentzian(x, *params):
     array-like
         Sum of all asymmetric Lorentzian peaks
     """
+    table = _peak_table(x, params)
+    if table is not None:  # all peaks at once, same operations as bi_Lorentzian
+        p, d = table
+        left = d < 0
+        squared_width = np.where(left, p[:, 2:3] ** 2, p[:, 3:4] ** 2)
+        numerator = np.where(left, p[:, 0:1] * p[:, 2:3] ** 2, p[:, 0:1] * p[:, 3:4] ** 2)
+        np.square(d, out=d)
+        np.add(d, squared_width, out=d)
+        np.divide(numerator, d, out=d)
+        return _sum_rows(d, x)
+
     n_peaks = len(params) // 4
     y = np.zeros_like(x, dtype=float)
     for i in range(n_peaks):

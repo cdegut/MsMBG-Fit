@@ -30,16 +30,35 @@ MIN_INTEGRAL_RATIO = 0.8
 APEX_DIRECTION_FROM_FIT = False
 
 
-def _apex_direction(spectrum, peak, data_x, data_y, x0, sigma_L, sigma_R) -> float:
+def is_increasing(data_x) -> bool:
+    """Whether the x values never decrease (then a window of them is a slice)."""
+    data_x = np.asarray(data_x)
+    return bool(data_x.ndim == 1 and np.all(data_x[1:] >= data_x[:-1]))
+
+
+def _window(data_x, low, high, increasing):
+    """
+    The points with low <= x <= high: a slice found by bisection when x is
+    increasing, the mask otherwise. The points selected are the same.
+    """
+    if increasing:
+        return slice(
+            int(np.searchsorted(data_x, low, side="left")),
+            int(np.searchsorted(data_x, high, side="right")),
+        )
+    return (data_x >= low) & (data_x <= high)
+
+
+def _apex_direction(spectrum, peak, data_x, data_y, x0, sigma_L, sigma_R, increasing=False) -> float:
     """
     +1 / -1: the direction of apex shift that reduces the residual over the peak
     region (x0 - 3 sigma_L to x0 + 3 sigma_R), the sign of
     sum(residual * d(peak profile)/d(x0)); 0 if undetermined.
     """
-    region = (data_x >= x0 - 3 * sigma_L) & (data_x <= x0 + 3 * sigma_R)
-    if np.count_nonzero(region) < 3:
-        return 0.0
+    region = _window(data_x, x0 - 3 * sigma_L, x0 + 3 * sigma_R, increasing)
     x = data_x[region]
+    if len(x) < 3:
+        return 0.0
     residual = data_y[region] - spectrum.calculate_mbg(x, fitting=True)
     profile = bi_Lorentzian if spectrum.peak_model == "lorentzian" else bi_gaussian
     A = spectrum.peaks[peak].A_refined
@@ -91,15 +110,15 @@ def _limit_asymmetry(sigma_L, sigma_R, median_log_ratio, spread):
     return total / (1 + ratio), total * ratio / (1 + ratio)
 
 
-def _accept_only_improving(spectrum, peak, previous, data_x, data_y):
+def _accept_only_improving(spectrum, peak, previous, data_x, data_y, increasing=False):
     q = spectrum.peaks[peak]
     new = (q.A_refined, q.x0_refined, q.sigma_L, q.sigma_R, q.integral)
     low = min(previous[1] - 3 * previous[2], new[1] - 3 * new[2])
     high = max(previous[1] + 3 * previous[3], new[1] + 3 * new[3])
-    region = (data_x >= low) & (data_x <= high)
-    if np.count_nonzero(region) < 3:
-        return
+    region = _window(data_x, low, high, increasing)
     x, y = data_x[region], data_y[region]
+    if len(x) < 3:
+        return
 
     def local_ssr(values):
         q.A_refined, q.x0_refined, q.sigma_L, q.sigma_R, q.integral = values
@@ -128,6 +147,7 @@ def refine_iteration(
     shape_gain=None,
     accept_only_improving=None,
     asymmetry_spread=None,
+    increasing=None,
 ):
     integral_gain = INTEGRAL_GAIN if integral_gain is None else integral_gain
     shape_gain = SHAPE_GAIN if shape_gain is None else shape_gain
@@ -137,6 +157,8 @@ def refine_iteration(
         ACCEPT_ONLY_IMPROVING if accept_only_improving is None else accept_only_improving
     )
     asymmetry_spread = ASYMMETRY_SPREAD if asymmetry_spread is None else asymmetry_spread
+    # Whether data_x is increasing: the callers check it once for all iterations
+    increasing = is_increasing(data_x) if increasing is None else increasing
     x0_fit = spectrum.peaks[peak].x0_refined
     sigma_L_fit = spectrum.peaks[peak].sigma_L
     sigma_R_fit = spectrum.peaks[peak].sigma_R
@@ -186,7 +208,7 @@ def refine_iteration(
 
     R_val = sigma_R_fit if sigma_R_fit > sampling_rate * 20 else sampling_rate * 5
     L_val = sigma_L_fit if sigma_L_fit > sampling_rate * 20 else sampling_rate * 5
-    mask = (data_x >= x0_fit - L_val) & (data_x <= x0_fit + R_val)
+    mask = _window(data_x, x0_fit - L_val, x0_fit + R_val, increasing)
     data_x_peak = data_x[mask]
     data_y_peak = data_y[mask]
 
@@ -204,8 +226,8 @@ def refine_iteration(
     window_size = max((sigma_L_fit + sigma_R_fit) / 4, sampling_rate * 3)
     window_half = window_size / 2
 
-    L_mask = (data_x >= x0_fit - window_size) & (data_x <= x0_fit - window_half)
-    R_mask = (data_x >= x0_fit + window_half) & (data_x <= x0_fit + window_size)
+    L_mask = _window(data_x, x0_fit - window_size, x0_fit - window_half, increasing)
+    R_mask = _window(data_x, x0_fit + window_half, x0_fit + window_size, increasing)
 
     data_x_L = data_x[L_mask]
     data_y_L = data_y[L_mask]
@@ -238,7 +260,7 @@ def refine_iteration(
                 offset = np.clip(offset, -max_offset, max_offset)
                 if APEX_DIRECTION_FROM_FIT:
                     offset = abs(offset) * _apex_direction(
-                        spectrum, peak, data_x, data_y, x0_fit, sigma_L_fit, sigma_R_fit
+                        spectrum, peak, data_x, data_y, x0_fit, sigma_L_fit, sigma_R_fit, increasing
                     )
                 x0_fit = x0_fit + offset
 
@@ -252,8 +274,8 @@ def refine_iteration(
         min_window = sampling_rate * 3
         L_window = max(sigma_L_fit * iteration, min_window)
         R_window = max(sigma_R_fit * iteration, min_window)
-        L_mask = (data_x >= x0_fit - L_window) & (data_x <= x0_fit - L_window / 2)
-        R_mask = (data_x >= x0_fit + R_window / 2) & (data_x <= x0_fit + R_window)
+        L_mask = _window(data_x, x0_fit - L_window, x0_fit - L_window / 2, increasing)
+        R_mask = _window(data_x, x0_fit + R_window / 2, x0_fit + R_window, increasing)
 
         data_x_L = data_x[L_mask]
         data_y_L = data_y[L_mask]
@@ -426,4 +448,4 @@ def refine_iteration(
     spectrum.peaks[peak].integral = integral_fit
 
     if accept_only_improving:
-        _accept_only_improving(spectrum, peak, previous, data_x, data_y)
+        _accept_only_improving(spectrum, peak, previous, data_x, data_y, increasing)

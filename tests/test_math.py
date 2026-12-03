@@ -48,6 +48,31 @@ def test_multi_bi_gaussian_is_sum_of_peaks():
     assert np.all(multi_bi_gaussian(X) == 0)
 
 
+@pytest.mark.parametrize(
+    "multi, single", [(multi_bi_gaussian, bi_gaussian), (multi_bi_Lorentzian, bi_Lorentzian)]
+)
+def test_multi_peak_models_equal_the_loop_over_peaks_exactly(multi, single, monkeypatch):
+    """All peaks at once gives the result of the loop over the peaks, to the last bit."""
+    import msmbg_core.math as core_math
+
+    rng = np.random.default_rng(0)
+    x = np.sort(rng.uniform(900, 1100, 5000))
+    peaks = [
+        (rng.uniform(1, 1e4), rng.uniform(880, 1120), rng.uniform(0.05, 30), rng.uniform(0.05, 30))
+        for _ in range(12)
+    ]
+    peaks.append((3.0, float(x[100]), 2.0, 4.0))  # a centre exactly on a point
+    params = [value for peak in peaks for value in peak]
+    expected = np.zeros_like(x)
+    for peak in peaks:
+        expected += single(x, *peak)
+    assert np.array_equal(multi(x, *params), expected)
+    # Same result when the table would be too large, and for one value
+    monkeypatch.setattr(core_math, "_TABLE_LIMIT", 0)
+    assert np.array_equal(multi(x, *params), expected)
+    assert multi(float(x[7]), *params) == pytest.approx(expected[7], rel=1e-15)
+
+
 def test_multi_bi_gaussian_using_integral():
     A, x0, sL, sR = 3.0, 5.0, 2.0, 4.0
     integral = bi_gaussian_integral(A, sL, sR)

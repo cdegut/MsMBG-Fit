@@ -36,7 +36,7 @@ from msmbg_core.fitting.quality import (
     calculate_fit_quality_metrics,
     laplace_covariance_analysis,
 )
-from msmbg_core.fitting.refiner import refine_iteration
+from msmbg_core.fitting.refiner import is_increasing, refine_iteration
 from msmbg_core.math import bootstrap_std, combine_errors, correlated_noise
 from msmbg_core.session import Session
 
@@ -172,6 +172,7 @@ def quick_fit_model(
             window=convergence_window,
         )
         flatness = R2FlatnessMonitor(r2_flat_threshold)
+        increasing = is_increasing(data_x)
         for iteration in range(n_iterations):
             if should_stop is not None and should_stop():
                 return {}, False, iteration
@@ -194,6 +195,7 @@ def quick_fit_model(
                     force_gaussian=False,
                     widths=widths,
                     accept_only_improving=accept_only_improving,
+                    increasing=increasing,
                 )
 
             quality_metrics = calculate_fit_quality_metrics(

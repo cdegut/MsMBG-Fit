@@ -36,7 +36,7 @@ from msmbg_core.fitting.quality import (
     R2FlatnessMonitor,
     calculate_fit_quality_metrics,
 )
-from msmbg_core.fitting.refiner import refine_iteration
+from msmbg_core.fitting.refiner import is_increasing, refine_iteration
 from msmbg_core.math import bi_gaussian_integral, bi_Lorentzian_integral
 from msmbg_core.session import Session
 
@@ -282,6 +282,7 @@ def refine_peak_parameters(run: "FitRun", working_peak_list) -> Iterator[FitProg
     flatness = R2FlatnessMonitor(settings.r2_flat_threshold)
     accept_only_improving = bool(settings.accept_only_improving)
     run.data_x, run.data_y = data_x, data_y
+    increasing = is_increasing(data_x)
     stop_reason = "max_iter"  # overwritten if another criterion ends the loop
     for k in range(iterations + 1):
 
@@ -397,6 +398,7 @@ def refine_peak_parameters(run: "FitRun", working_peak_list) -> Iterator[FitProg
                 widths=widths,
                 alpha=alpha_convergence,
                 accept_only_improving=accept_only_improving,
+                increasing=increasing,
             )
 
     ##############################

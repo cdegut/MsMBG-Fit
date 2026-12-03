@@ -1,5 +1,6 @@
 // The pool of workers that run the refits of the error analysis. Workers are
-// started on first use; stopping an analysis terminates them.
+// started on first use, one after the other (see boot.ts); an analysis begins as
+// soon as one is ready and the others join it. Stopping an analysis terminates them.
 import { WorkerLink } from "./link";
 
 /** WebAssembly memory of a pool worker during an analysis (measured, Phase 0b). */
@@ -16,37 +17,67 @@ export class Stopped extends Error {
   override name = "Stopped";
 }
 
+interface Waiter {
+  resolve: (link: WorkerLink) => void;
+  reject: (error: Error) => void;
+}
+
 export class WorkerPool {
+  /** Workers started or starting */
   private links: WorkerLink[] = [];
+  /** Workers that hold the context and run no task */
   private idle: WorkerLink[] = [];
-  private waiting: ((link: WorkerLink) => void)[] = [];
-  private stopped: ((error: Error) => void)[] = [];
+  private waiting: Waiter[] = [];
+  /** Told when the pool is stopped or left without a worker */
+  private watchers = new Set<(error: Error) => void>();
+  /** Changes at each prepare and stop: what an earlier one started is ignored */
+  private generation = 0;
 
   constructor(private readonly baseUrl: string) {}
 
+  /** Workers started or starting. */
   get size(): number {
     return this.links.length;
   }
 
-  /** Make the pool `size` workers large and wait until all are started. */
-  async resize(size: number): Promise<void> {
-    while (this.links.length > size) {
-      const link = this.links.pop()!;
-      this.idle = this.idle.filter((other) => other !== link);
-      link.terminate();
-    }
+  /**
+   * Have `size` workers hold `context` (msmbg_web.pool.set_context). Resolves when
+   * the first one is ready: the others take tasks as they become ready. A worker
+   * that cannot start (a browser short of memory) is dropped and reported to
+   * `onLost` with the number of workers left; rejects when none is left.
+   */
+  prepare(size: number, context: Uint8Array, onLost: (left: number, reason: string) => void = () => {}): Promise<void> {
+    const generation = ++this.generation;
+    while (this.links.length > size) this.links.pop()!.terminate();
+    this.idle = [];
     while (this.links.length < size) {
       const worker = new Worker(new URL("./pool.worker.ts", import.meta.url), { type: "module", name: "msmbg-pool" });
-      const link = new WorkerLink(worker, this.baseUrl);
-      this.links.push(link);
-      this.idle.push(link);
+      this.links.push(new WorkerLink(worker, this.baseUrl));
     }
-    await Promise.all(this.links.map((link) => link.ready));
-  }
-
-  /** Call a method on every worker (each receives its own copy of the arguments). */
-  async broadcast(method: string, args: unknown[]): Promise<void> {
-    await Promise.all(this.links.map((link) => link.call(method, args)));
+    return new Promise<void>((resolve, reject) => {
+      const watcher = (error: Error) => reject(error);
+      this.watchers.add(watcher);
+      for (const link of [...this.links]) {
+        link.ready
+          .then(() => link.call("set_context", [context]))
+          .then(
+            () => {
+              if (generation !== this.generation || !this.links.includes(link)) return;
+              this.watchers.delete(watcher);
+              resolve();
+              this.release(link);
+            },
+            (error: unknown) => {
+              if (generation !== this.generation || !this.links.includes(link)) return;
+              this.links = this.links.filter((other) => other !== link);
+              link.terminate();
+              const failure = error instanceof Error ? error : new Error(String(error));
+              if (this.links.length > 0) return onLost(this.links.length, failure.message);
+              this.fail(failure);
+            },
+          );
+      }
+    });
   }
 
   /** Run one task on the next free worker. */
@@ -61,30 +92,31 @@ export class WorkerPool {
 
   /** Terminate every worker; tasks running or waiting fail with Stopped. */
   stop(): void {
-    const error = new Stopped("The analysis was stopped");
-    for (const link of this.links) link.terminate(error.message);
-    for (const reject of this.stopped) reject(error);
+    for (const link of this.links) link.terminate("The analysis was stopped");
     this.links = [];
+    this.fail(new Stopped("The analysis was stopped"));
+  }
+
+  private fail(error: Error) {
+    this.generation += 1;
     this.idle = [];
+    for (const waiter of this.waiting) waiter.reject(error);
     this.waiting = [];
-    this.stopped = [];
+    for (const watcher of this.watchers) watcher(error);
+    this.watchers.clear();
   }
 
   private acquire(): Promise<WorkerLink> {
     const free = this.idle.pop();
     if (free) return Promise.resolve(free);
-    return new Promise<WorkerLink>((resolve, reject) => {
-      this.waiting.push(resolve);
-      this.stopped.push(reject);
-    });
+    if (this.links.length === 0) return Promise.reject(new Error("The pool has no worker"));
+    return new Promise<WorkerLink>((resolve, reject) => this.waiting.push({ resolve, reject }));
   }
 
   private release(link: WorkerLink) {
     if (!this.links.includes(link)) return;
     const next = this.waiting.shift();
-    if (next) {
-      this.stopped.shift();
-      next(link);
-    } else this.idle.push(link);
+    if (next) next.resolve(link);
+    else this.idle.push(link);
   }
 }

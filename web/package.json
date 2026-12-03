@@ -13,12 +13,22 @@
     "build": "tsc --noEmit -p . && vite build",
     "test:engine": "node --test --test-timeout=1200000 tests/golden.test.mjs",
     "test:browser": "node --test --test-timeout=1200000 tests/browser.test.mjs",
-    "test": "npm run test:engine && npm run test:browser"
+    "test:ui": "node --test --test-timeout=1200000 tests/ui.test.mjs",
+    "test": "npm run test:engine && npm run test:browser && npm run test:ui"
   },
   "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "playwright-core": "1.65.2",
     "pyodide": "314.0.8",
     "typescript": "7.0.2",
     "vite": "8.4.1"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "uplot": "1.6.32",
+    "zustand": "5.1.0"
   }
 }

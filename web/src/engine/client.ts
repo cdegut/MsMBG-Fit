@@ -12,6 +12,8 @@ import type {
   FindingSettings,
   FitLive,
   FitResult,
+  FitView,
+  PeakShapes,
   FitSettings,
   MatchingSeries,
   MatchingSettings,
@@ -36,6 +38,8 @@ export interface AnalysisOptions {
   /** Tasks created at a time, default min(2 x workers, 50) as the desktop application */
   batchSize?: number;
   onProgress?: (progress: AnalysisProgress) => void;
+  /** Told when a worker could not start: the analysis goes on with the `workers` left */
+  onFewerWorkers?: (workers: number, reason: string) => void;
 }
 
 type SeriesChanges = Partial<MatchingSeries>;
@@ -106,6 +110,14 @@ export class EngineClient {
     return this.call("matching");
   }
 
+  fitView(): Promise<FitView> {
+    return this.call("fit_view");
+  }
+
+  peakShapes(sigmas = 4, points = 200): Promise<PeakShapes> {
+    return this.call("peak_shapes", [sigmas, points]);
+  }
+
   // ---- peak finding
 
   setFinding(changes: Partial<FindingSettings>): Promise<Change> {
@@ -116,7 +128,8 @@ export class EngineClient {
     return this.call("optimal_smoothing_window");
   }
 
-  estimateDetectionWidth(): Promise<number | null> {
+  /** A detection width from the 2nd derivative spikes (and how many), null without an estimate. */
+  estimateDetectionWidth(): Promise<{ width: number; spikes: number } | null> {
     return this.call("estimate_detection_width");
   }
 
@@ -187,14 +200,14 @@ export class EngineClient {
       const workers = options.workers ?? defaultPoolSize();
       const batchSize = options.batchSize ?? Math.min(workers * 2, 50);
       const context = await this.call<Uint8Array>("analysis_prepare");
-      await this.pool.resize(workers);
+      // Resolves with the first worker ready: the others join the analysis later
+      await this.pool.prepare(workers, context, options.onFewerWorkers);
       this.checkStopped();
-      await this.pool.broadcast("set_context", [context]);
 
       for (const phase of ["bootstrap", "restarts"] as const) {
         if (options[phase] === 0) continue;
         const info = await this.call<{ label: string; refits: number }>("analysis_begin", [phase, options[phase] ?? null]);
-        await this.runPhase(phase, info, workers, batchSize, options.onProgress);
+        await this.runPhase(phase, info, batchSize, options.onProgress);
         await this.call("analysis_end");
       }
       return await this.call<Change>("analysis_store");
@@ -221,7 +234,6 @@ export class EngineClient {
   private async runPhase(
     phase: "bootstrap" | "restarts",
     info: { label: string; refits: number },
-    workers: number,
     batchSize: number,
     onProgress?: (progress: AnalysisProgress) => void,
   ) {
@@ -236,7 +248,7 @@ export class EngineClient {
         phase,
         label: info.label,
         done: recorded.count,
-        running: Math.min(unfinishedInBatch, workers),
+        running: Math.min(unfinishedInBatch, this.pool.size),
         total,
         successful: recorded.successful,
         rejected: recorded.rejected,

@@ -165,6 +165,25 @@ export interface MatchingView {
   >;
 }
 
+/** What the Fitting tab shows beyond the peaks (msmbg_core/report.py). */
+export interface FitView {
+  /** Fitted peaks by increasing apex */
+  rows: { id: number; start: number; share: number; flags: [string, string][]; has_error_components: boolean }[];
+  residual: { max_pct: number; max_mz: number; max_positive: boolean; unexplained_pct: number } | null;
+  /** "": nothing fitted; "done": final errors; "laplace": lower bound only */
+  analysis_status: "" | "done" | "laplace";
+  high_error_threshold: number;
+  convergence_window: number;
+  r2_flat_window: number;
+}
+
+/** Curves of the fitted peaks: `x` and `y` hold `x.length / ids.length` values per peak. */
+export interface PeakShapes {
+  ids: Float64Array;
+  x: Float64Array;
+  y: Float64Array;
+}
+
 export type CurveName =
   | "original_x"
   | "original_y"
@@ -192,8 +211,8 @@ export interface FitProgress {
 export interface FitLive {
   progress: FitProgress | null;
   max_iterations: number;
-  /** The model of the running fit, on its own x */
-  live: { x: Float64Array; model: Float64Array };
+  /** The model of the running fit on its own x, and its residual on the fitted data */
+  live: { x: Float64Array; model: Float64Array; data_x: Float64Array; residual: Float64Array };
 }
 
 export interface FitResult extends Change {

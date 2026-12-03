@@ -10,7 +10,9 @@ from typing import Any, Dict, Iterator, List, Optional
 
 import numpy as np
 
-from msmbg_core import finding, matching
+from msmbg_core import finding, matching, report
+from msmbg_core.data_structures import HIGH_ERROR_THRESHOLD
+from msmbg_core.fitting.quality import CONVERGENCE_WINDOW, R2_FLAT_WINDOW
 from msmbg_core.fitting.error_analysis import (
     BOOTSTRAP_SAMPLES,
     RESTART_SAMPLES,
@@ -164,7 +166,8 @@ class Engine:
 
         self.session = Session()
         self._reset_views()
-        self.file_name = file_name
+        # As the window title of the desktop application: the file and its sheet
+        self.file_name = file_name + (f" [{sheet}]" if sheet else "")
         self.spectrum.initialise_dataframe(table.astype(float))
         # As the desktop application: the smoothing starts from the spectrum default
         self.session.finding.smoothing_window = float(self.spectrum.smoothing_window)
@@ -176,7 +179,9 @@ class Engine:
         try:
             loaded = read_session(io.BytesIO(data))
         except SessionFileError as error:
-            raise EngineError(str(error)) from error
+            raise EngineError(f"Could not open the session: {error}") from error
+        if len(loaded.spectrum.original_data) == 0:
+            raise EngineError("This file contains no spectrum data (empty session saved?)")
         self.session = loaded
         self._reset_views()
         self.file_name = file_name
@@ -266,6 +271,29 @@ class Engine:
             out.append(entry)
         return out
 
+    def fit_view(self) -> dict:
+        """What the Fitting tab shows beyond the peaks: table rows, residual size, status."""
+        spectrum = self.spectrum
+        return to_json(
+            {
+                "rows": report.peak_rows(spectrum),
+                "residual": report.residual_metrics(spectrum),
+                "analysis_status": report.error_analysis_status(spectrum),
+                "high_error_threshold": HIGH_ERROR_THRESHOLD,
+                "convergence_window": CONVERGENCE_WINDOW,
+                "r2_flat_window": R2_FLAT_WINDOW,
+            }
+        )
+
+    def peak_shapes(self, sigmas: float = 4.0, points: int = 200) -> Dict[str, np.ndarray]:
+        """Curves of the fitted peaks: `ids`, and `x` and `y` holding `points` values per peak."""
+        ids, x, y = report.peak_shapes(self.spectrum, float(sigmas), int(points))
+        return {
+            "ids": np.array(ids, dtype=np.float64),
+            "x": np.ascontiguousarray(x.ravel(), dtype=np.float64),
+            "y": np.ascontiguousarray(y.ravel(), dtype=np.float64),
+        }
+
     # ------------------------------------------------------------ peak finding
 
     def set_finding(self, changes: Dict[str, Any]) -> dict:
@@ -290,11 +318,17 @@ class Engine:
         self._require_data()
         return float(finding.optimal_smoothing_window(self.spectrum))
 
-    def estimate_detection_width(self) -> Optional[int]:
-        """A detection width (and distance) from the width of the 2nd derivative spikes."""
+    def estimate_detection_width(self) -> Optional[dict]:
+        """
+        A detection width (and distance) from the width of the 2nd derivative
+        spikes: `width`, and the number of `spikes` it comes from. None when the
+        data give no estimate.
+        """
         self._require_data()
         estimate = finding.estimate_detection_width(self.spectrum)
-        return None if estimate is None else int(estimate[0])
+        if estimate is None:
+            return None
+        return {"width": int(estimate[0]), "spikes": int(estimate[1])}
 
     def detect_peaks(self) -> dict:
         self._require_data()
@@ -397,13 +431,18 @@ class Engine:
             self._fit.stop_requested = True
 
     def fit_live(self) -> Dict[str, np.ndarray]:
-        """The model of the running fit, on half as many points as the data."""
+        """
+        The running fit, for display: its model on half as many points as the data
+        (`x`, `model`), and its residual on the fitted data (`data_x`, `residual`).
+        """
         if self._fit is None:
             raise EngineError("No fit is running")
         x, y = self._fit.model_curve()
         return {
             "x": np.ascontiguousarray(x, dtype=np.float64),
             "model": np.ascontiguousarray(y, dtype=np.float64),
+            "data_x": np.ascontiguousarray(self._fit.data_x, dtype=np.float64),
+            "residual": np.ascontiguousarray(self._fit.residual(), dtype=np.float64),
         }
 
     def update_peak_integrals(self) -> dict:

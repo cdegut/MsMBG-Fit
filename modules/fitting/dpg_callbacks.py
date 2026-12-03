@@ -27,6 +27,7 @@ from modules.fitting.fitting_quality import (
 )
 from modules.rendercallback import get_global_render_callback_ref
 import seaborn as sns
+from msmbg_core.report import peak_flags, residual_metrics  # noqa: F401
 
 # Fitted peaks are coloured by relative error, from 0 to ERROR_COLOR_MAX
 PEAK_COLORS = sns.color_palette("plasma", 20)
@@ -404,40 +405,6 @@ def draw_fitted_peaks(delete=False):
     update_peak_table(spectrum)
 
 
-def peak_flags(spectrum: MSData, peak: int) -> list[tuple[str, str]]:
-    """Short warnings (label, explanation) worth checking for a fitted peak."""
-    p = spectrum.peaks[peak]
-    q = p.fit_quality
-    flags = []
-    if q.relative_error > HIGH_ERROR_THRESHOLD:
-        flags.append(
-            (
-                "high error",
-                f"Relative error > {HIGH_ERROR_THRESHOLD:g}: not ticked 'Good' by default "
-                "(hidden in matching when 'Hide bad peaks' is on)",
-            )
-        )
-    if q.snr < 3:
-        flags.append(("low SNR", f"Peak height / local residual noise = {q.snr:.1f} (< 3)"))
-    if p.sampling_rate > 0 and min(p.sigma_L, p.sigma_R) < p.sampling_rate * 4:
-        flags.append(("narrow", "A width is close to its lower clamp (3x sampling rate)"))
-    if p.width > 0 and abs(p.x0_refined - p.x0_init) > 0.9 * p.width:
-        flags.append(("apex drift", "Apex moved close to the allowed limit (one initial width)"))
-    if p.laplace_area_corr <= -0.8:
-        flags.append(
-            (
-                "shared area",
-                f"Integral anticorrelated with Peak {p.laplace_area_peak} "
-                f"(r = {p.laplace_area_corr:+.2f}): area can move between them",
-            )
-        )
-    if p.se_integral > 0 and p.integral > 0 and p.se_integral / p.integral > 0.15:
-        flags.append(
-            ("uncertain area", f"Integral uncertainty {p.se_integral / p.integral * 100:.1f}% (> 15%)")
-        )
-    return flags
-
-
 def with_se(value: float, se: float, fmt: str = ".2f") -> str:
     return f"{value:{fmt}}" + (f" ± {se:{fmt}}" if se > 0 else "")
 
@@ -456,31 +423,6 @@ def add_themed_text(text: str, theme: str | None = None, tooltip: str | None = N
         with dpg.tooltip(item):
             dpg.add_text(tooltip, wrap=400)
     return cell
-
-
-def residual_metrics(spectrum: MSData) -> dict | None:
-    """Size of what the model does not explain (e.g. unaccounted species)."""
-    fitted = [p for p in spectrum.peaks.values() if p.fitted and not p.do_not_fit]
-    data = spectrum.baseline_corrected
-    if not fitted or len(data) < 3:
-        return None
-    x, y = data[:, 0], data[:, 1]
-    residual = y - spectrum.calculate_mbg(x)
-    # Light smoothing (1/10 of a peak width) so a single noise spike is not reported
-    width_pts = np.median([p.sigma_L + p.sigma_R for p in fitted]) / np.median(np.diff(x))
-    window = int(np.clip(width_pts / 10, 1, len(x)))
-    smooth = np.convolve(residual, np.ones(window) / window, mode="same")
-    base_peak = float(np.max(y))
-    signal = float(np.sum(np.clip(y, 0, None)))
-    if base_peak <= 0 or signal <= 0:
-        return None
-    i_max = int(np.argmax(np.abs(smooth)))
-    return {
-        "max_pct": abs(smooth[i_max]) / base_peak * 100,
-        "max_mz": float(x[i_max]),
-        "max_positive": bool(smooth[i_max] > 0),
-        "unexplained_pct": float(np.sum(np.clip(smooth, 0, None))) / signal * 100,
-    }
 
 
 def update_fit_summary():

@@ -7,6 +7,9 @@ import type { FromWorker, ToWorker } from "./protocol";
 
 declare const self: DedicatedWorkerGlobalScope;
 
+/** Python starts in a few seconds from files the browser already holds */
+const BOOT_TIMEOUT_MS = 120_000;
+
 let booted: Booted | null = null;
 let pool: PyProxy | null = null;
 
@@ -17,7 +20,7 @@ function post(message: FromWorker, transfer: Transferable[] = []) {
 async function handle(message: ToWorker) {
   if (message.type === "init") {
     const started = performance.now();
-    booted = await boot(message.baseUrl, false);
+    booted = await boot(message.baseUrl, false, undefined, BOOT_TIMEOUT_MS);
     pool = booted.pyodide.runPython(`import msmbg_web.pool\nmsmbg_web.pool`) as PyProxy;
     return post({ type: "ready", bootMs: Math.round(performance.now() - started), pyodide: booted.pyodide.version });
   }

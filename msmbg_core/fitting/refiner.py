@@ -2,6 +2,7 @@ from msmbg_core.data_structures import MSData
 import numpy as np
 
 from msmbg_core.math import (
+    is_increasing,
     bi_Lorentzian,
     bi_Lorentzian_integral,
     bi_gaussian,
@@ -28,12 +29,6 @@ MIN_INTEGRAL_RATIO = 0.8
 # Off: tested on Um2x / Um4x it makes the whole refiner unstable (a weak peak
 # collapses and its neighbours run away).
 APEX_DIRECTION_FROM_FIT = False
-
-
-def is_increasing(data_x) -> bool:
-    """Whether the x values never decrease (then a window of them is a slice)."""
-    data_x = np.asarray(data_x)
-    return bool(data_x.ndim == 1 and np.all(data_x[1:] >= data_x[:-1]))
 
 
 def window(data_x, low, high, increasing):

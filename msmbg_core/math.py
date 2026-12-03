@@ -30,8 +30,58 @@ def _sum_rows(rows, x):
     return y
 
 
+# A bi-Gaussian peak is left out of the model further than this number of sigmas
+# from its centre, on each side: there it is below exp(-8.5**2 / 2) = 2e-16 of its
+# height, less than the rounding of a sum that holds the peak anywhere else.
+TAIL_SIGMAS = 8.5
+
+
+def is_increasing(x) -> bool:
+    """Whether the values of a 1-D array never decrease (a window is then a slice)."""
+    x = np.asarray(x)
+    return bool(x.ndim == 1 and np.all(x[1:] >= x[:-1]))
+
+
+def _bi_gaussians_near_their_centre(x, table):
+    """
+    Sum of bi-Gaussian peaks on increasing x, each one computed within TAIL_SIGMAS
+    of its centre only. `table` holds one peak per row: A, x0, sigma_L, sigma_R.
+    """
+    y = np.zeros_like(x, dtype=float)
+    centres = table[:, 1]
+    starts = np.searchsorted(x, centres - TAIL_SIGMAS * np.abs(table[:, 2]), side="left")
+    stops = np.searchsorted(x, centres + TAIL_SIGMAS * np.abs(table[:, 3]), side="right")
+    middles = np.searchsorted(x, centres, side="left")  # first point not left of x0
+    for i in np.nonzero(stops > starts)[0]:
+        A, x0, sigma_L, sigma_R = table[i]
+        start, stop, middle = int(starts[i]), int(stops[i]), int(middles[i])
+        # The operations of bi_gaussian, each side with its own sigma
+        d = x[start:stop] - x0
+        np.square(d, out=d)
+        np.negative(d, out=d)
+        if middle > start:
+            d[: middle - start] /= 2 * sigma_L**2
+        if middle < stop:
+            d[max(middle - start, 0) :] /= 2 * sigma_R**2
+        np.exp(d, out=d)
+        d *= A
+        y[start:stop] += d
+    return y
+
+
 # Define multi-peak bi-Gaussian function
 def multi_bi_gaussian(x, *params):
+    """
+    Sum of bi-Gaussian peaks (A, x0, sigma_L, sigma_R for each). On an array of
+    increasing x each peak is computed near its centre only (TAIL_SIGMAS).
+    """
+    if isinstance(x, np.ndarray) and x.ndim == 1 and len(params) >= 4:
+        table = np.array(params[: 4 * (len(params) // 4)], dtype=float).reshape(-1, 4)
+        # Parameters that are not numbers give a model that is not one: left to
+        # the complete evaluation below
+        if is_increasing(x) and np.all(np.isfinite(table)):
+            return _bi_gaussians_near_their_centre(x, table)
+
     # All peaks at once, one exponential per point: the same operations on each
     # value as bi_gaussian, so the same result to the last bit
     table = _peak_table(x, params)

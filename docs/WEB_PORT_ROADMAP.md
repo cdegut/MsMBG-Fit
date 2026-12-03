@@ -1131,6 +1131,13 @@ value); the golden files were not re-recorded.
 - Removed `quality_history` in the fit loop: never read, and it kept one array of
   the length of the spectrum per iteration (3.6 MB per iteration on a 450,000-point
   spectrum).
+- **Not bit-identical (asked by the maintainer):** on increasing x a bi-Gaussian
+  peak is computed within `TAIL_SIGMAS` = 8.5 sigmas of its centre only
+  (`msmbg_core/math.py`); beyond, it is below 2e-16 of its height. Same fit: 1.16 s
+  native, 1.8 s in Pyodide. The whole ExempleData1 (252,306 points, 8 peaks, 40
+  iterations): 3.4 s to 1.65 s native. Largest change of a fitted parameter on the
+  clipped region: 1.5e-12 relative; the golden files pass unchanged, strict
+  tolerance included. The Lorentzian model has long tails and is computed everywhere.
 - What is left is mostly the exponentials themselves (about 45 % in Pyodide) and
   one-off costs (three SVD of the Laplace Jacobian, 0.15 s each in Pyodide).
   Further gains change the numbers slightly (leaving out peaks further than some

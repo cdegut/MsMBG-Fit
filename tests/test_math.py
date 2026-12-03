@@ -48,20 +48,28 @@ def test_multi_bi_gaussian_is_sum_of_peaks():
     assert np.all(multi_bi_gaussian(X) == 0)
 
 
-@pytest.mark.parametrize(
-    "multi, single", [(multi_bi_gaussian, bi_gaussian), (multi_bi_Lorentzian, bi_Lorentzian)]
-)
-def test_multi_peak_models_equal_the_loop_over_peaks_exactly(multi, single, monkeypatch):
-    """All peaks at once gives the result of the loop over the peaks, to the last bit."""
-    import msmbg_core.math as core_math
-
+def _random_peaks(x):
     rng = np.random.default_rng(0)
-    x = np.sort(rng.uniform(900, 1100, 5000))
     peaks = [
         (rng.uniform(1, 1e4), rng.uniform(880, 1120), rng.uniform(0.05, 30), rng.uniform(0.05, 30))
         for _ in range(12)
     ]
     peaks.append((3.0, float(x[100]), 2.0, 4.0))  # a centre exactly on a point
+    return peaks
+
+
+@pytest.mark.parametrize(
+    "multi, single", [(multi_bi_gaussian, bi_gaussian), (multi_bi_Lorentzian, bi_Lorentzian)]
+)
+def test_multi_peak_models_equal_the_loop_over_peaks_exactly(multi, single, monkeypatch):
+    """
+    All peaks at once gives the result of the loop over the peaks, to the last bit.
+    On x in any order: increasing x takes the bi-Gaussian shortcut tested below.
+    """
+    import msmbg_core.math as core_math
+
+    x = np.random.default_rng(1).uniform(900, 1100, 5000)
+    peaks = _random_peaks(x)
     params = [value for peak in peaks for value in peak]
     expected = np.zeros_like(x)
     for peak in peaks:
@@ -71,6 +79,32 @@ def test_multi_peak_models_equal_the_loop_over_peaks_exactly(multi, single, monk
     monkeypatch.setattr(core_math, "_TABLE_LIMIT", 0)
     assert np.array_equal(multi(x, *params), expected)
     assert multi(float(x[7]), *params) == pytest.approx(expected[7], rel=1e-15)
+
+
+def test_bi_gaussian_peaks_are_left_out_far_from_their_centre_only():
+    """On increasing x a peak is computed within TAIL_SIGMAS of its centre: what is
+    left out is below the rounding of its height."""
+    from msmbg_core.math import TAIL_SIGMAS
+
+    x = np.sort(np.random.default_rng(1).uniform(900, 1100, 5000))
+    peaks = _random_peaks(x)
+    params = [value for peak in peaks for value in peak]
+    expected = np.zeros_like(x)
+    for peak in peaks:
+        expected += bi_gaussian(x, *peak)
+    found = multi_bi_gaussian(x, *params)
+    assert np.max(np.abs(found - expected)) <= 4e-16 * sum(peak[0] for peak in peaks)
+    assert not np.array_equal(found, expected)  # the shortcut was taken
+
+    # One narrow peak: exact within its range, zero outside
+    A, x0, sigma_L, sigma_R = 5.0, 1000.0, 0.5, 1.0
+    found = multi_bi_gaussian(x, A, x0, sigma_L, sigma_R)
+    inside = (x >= x0 - TAIL_SIGMAS * sigma_L) & (x <= x0 + TAIL_SIGMAS * sigma_R)
+    assert np.array_equal(found[inside], bi_gaussian(x[inside], A, x0, sigma_L, sigma_R))
+    assert np.all(found[~inside] == 0) and inside.sum() > 10 and (~inside).sum() > 10
+
+    # Parameters that are not numbers still give the complete evaluation
+    assert np.all(np.isnan(multi_bi_gaussian(x, A, x0, float("nan"), sigma_R)[x < x0]))
 
 
 def test_multi_bi_gaussian_using_integral():
